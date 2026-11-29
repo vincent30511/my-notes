@@ -1,4 +1,4 @@
-const APP_VERSION = 'v3.5.1'; // 2026.10.23 (搜尋命中定位閃爍 + 表格就地改分類與預覽窗 + 照片就地標註 + 排查三段式模板)
+const APP_VERSION = 'v3.5.6'; // 2026.11.29 (儲存與上傳可靠性強化：修復假同步覆蓋/429-5xx自動重試/離線恢復自動續傳/單檔重試 + 文件與手冊極簡介面重設計)
 console.log('🚀 LVI_Note ' + APP_VERSION + ' Initialized.');
 // 啟動時自動遷移歷史資料夾名稱至 LVI_Note
 if (localStorage.getItem('cloudnotes_folder_name') === 'DriveNotes') {
@@ -1706,14 +1706,22 @@ async function saveWorkspaceConfigToDrive() {
       todoStatuses: state.todoStatuses || DEFAULT_TODO_STATUSES,
       todoHandlers: (state.todoHandlers && state.todoHandlers.length > 0) ? state.todoHandlers : DEFAULT_TODO_HANDLERS,
       updatedAt: new Date().toISOString(),
-      source: 'Google Drive Cloud Truth v2.9.5'
-    }, null, 2);
-
-    const q = `'${state.folderId}' in parents and name = 'cloudnotes_workspace_config.json' and trashed = false`;
-    const res = await fetch(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name)&orderBy=modifiedTime desc`, {
-      headers: { Authorization: `Bearer ${state.accessToken}` }
+      source: 'Google Drive Cloud Truth v3.5.3'
     });
-    const data = await res.json();
+
+    let data = { files: [] };
+    if (state.workspaceConfigFileId) {
+      data = { files: [{ id: state.workspaceConfigFileId }] };
+    } else {
+      const q = `'${state.folderId}' in parents and name = 'cloudnotes_workspace_config.json' and trashed = false`;
+      const res = await fetch(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name)&orderBy=modifiedTime desc`, {
+        headers: { Authorization: `Bearer ${state.accessToken}` }
+      });
+      data = await res.json();
+      if (data && Array.isArray(data.files) && data.files.length > 0) {
+        state.workspaceConfigFileId = data.files[0].id;
+      }
+    }
 
     const boundary = '-------CloudNotesConfigBoundary7788';
     const delimiter = '\r\n--' + boundary + '\r\n';
@@ -1726,6 +1734,7 @@ async function saveWorkspaceConfigToDrive() {
 
     if (data.files && data.files.length > 0) {
       // 同步更新資料夾內所有的 cloudnotes_workspace_config.json 檔案，確保新舊檔案內容 100% 同步一致
+      let needReSearchAfter404 = false;
       for (const fMeta of data.files) {
         const url = `https://www.googleapis.com/upload/drive/v3/files/${fMeta.id}?uploadType=multipart`;
         const multipartRequestBody = [
@@ -1737,7 +1746,7 @@ async function saveWorkspaceConfigToDrive() {
           configData,
           closeDelimiter
         ].join('');
-        await fetch(url, {
+        let patchRes = await fetch(url, {
           method: 'PATCH',
           headers: {
             Authorization: `Bearer ${state.accessToken}`,
@@ -1745,6 +1754,48 @@ async function saveWorkspaceConfigToDrive() {
           },
           body: multipartRequestBody
         });
+        if (patchRes.status === 401 && typeof refreshGoogleToken === 'function') {
+          await refreshGoogleToken();
+          patchRes = await fetch(url, {
+            method: 'PATCH',
+            headers: {
+              Authorization: `Bearer ${state.accessToken}`,
+              'Content-Type': `multipart/related; boundary=${boundary}`
+            },
+            body: multipartRequestBody
+          });
+        }
+        if (patchRes.status === 404 && state.workspaceConfigFileId === fMeta.id) {
+          // 遠端快取設定檔已被外部移除，清除 fileId 快取並改以建立新檔補救
+          state.workspaceConfigFileId = null;
+          needReSearchAfter404 = true;
+          break;
+        }
+      }
+      if (needReSearchAfter404) {
+        const createUrl = `https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart`;
+        const createMeta = { ...metadata, parents: [state.folderId] };
+        const createBody = [
+          delimiter,
+          'Content-Type: application/json; charset=UTF-8\r\n\r\n',
+          JSON.stringify(createMeta),
+          delimiter,
+          'Content-Type: application/json\r\n\r\n',
+          configData,
+          closeDelimiter
+        ].join('');
+        const createRes = await fetch(createUrl, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${state.accessToken}`,
+            'Content-Type': `multipart/related; boundary=${boundary}`
+          },
+          body: createBody
+        });
+        if (createRes && createRes.ok) {
+          const createdCfg = await createRes.json().catch(() => null);
+          if (createdCfg && createdCfg.id) state.workspaceConfigFileId = createdCfg.id;
+        }
       }
       console.log('✅ 雲端設定檔 cloudnotes_workspace_config.json 已完整同步寫入 Google Drive！');
     } else {
@@ -5633,6 +5684,22 @@ async function uploadGenericFile(file) {
   const isVideo = (file.type && file.type.startsWith('video/')) || /\.(mp4|webm|ogg|mov|avi|mkv)$/i.test(file.name);
   const isAudio = (file.type && file.type.startsWith('audio/')) || /\.(mp3|wav|aac|m4a|flac|ogg)$/i.test(file.name);
 
+  // 🛡️ v3.5.4 跨筆記隔離鎖：在任何 await（壓縮或網路上傳）之前先鎖定起點筆記 ID
+  const originNoteRef = state.currentNote || null;
+  const originNoteKey = originNoteRef ? (originNoteRef.id || originNoteRef._tempId || '') : '';
+  const isStillOnOriginNote = () => {
+    const cur = state.currentNote;
+    const curKey = cur ? (cur.id || cur._tempId || '') : '';
+    if (!originNoteKey) return true;
+    const keyMatch = (curKey === originNoteKey) || (originNoteRef && cur === originNoteRef) || (originNoteRef && originNoteRef.id && curKey === originNoteRef.id);
+    if (!keyMatch) return false;
+    const domOwner = DOM.editor ? (DOM.editor.dataset.activeNoteId || '') : '';
+    if (domOwner && curKey && domOwner !== curKey && !(originNoteRef && originNoteRef._tempId && domOwner === originNoteRef._tempId)) {
+      return false;
+    }
+    return true;
+  };
+
   state.activeUploadCount = (state.activeUploadCount || 0) + 1;
   acquireWakeLock();
 
@@ -5659,13 +5726,17 @@ async function uploadGenericFile(file) {
       downloadUrl: localBlobUrl
     }).replace('<details ', `<details id="${placeholderId}" data-pending-upload="true" `);
 
-    insertHtmlAtCursor(optimisticCardHtml);
-    try { enhanceAllEditorBlocks(DOM.editor); } catch (e) {}
+    if (isStillOnOriginNote()) {
+      insertHtmlAtCursor(optimisticCardHtml);
+      try { enhanceAllEditorBlocks(DOM.editor); } catch (e) {}
+    }
   } else {
     // 影片、音訊或一般檔案：插入進度提示框
     let loadingHtml = `<div id="${placeholderId}" data-pending-upload="true" class="p-3 my-2 border border-dashed border-blue-400 dark:border-blue-700 bg-blue-50/40 dark:bg-blue-950/30 rounded-xl text-xs text-blue-700 dark:text-blue-300 flex items-center justify-between gap-2 animate-pulse"><div class="flex items-center gap-2 min-w-0"><i data-lucide="loader-2" class="w-4 h-4 animate-spin text-blue-500 shrink-0"></i> <span class="loading-status-text truncate font-semibold">正在處理並上傳：${escapeHtml(file.name)} (${origSizeDisplay})...</span></div></div>`;
-    insertHtmlAtCursor(loadingHtml);
-    initLucide();
+    if (isStillOnOriginNote()) {
+      insertHtmlAtCursor(loadingHtml);
+      initLucide();
+    }
   }
 
   const updatePlaceholderText = (msg, allowSkip = false) => {
@@ -5735,39 +5806,56 @@ async function uploadGenericFile(file) {
       `\r\n--${boundary}--`
     ], { type: `multipart/related; boundary=${boundary}` });
 
-    const abortCtrl = new AbortController();
-    const timeoutTimer = setTimeout(() => abortCtrl.abort(), 90000);
+    const doMultipartUploadOnceV356 = async () => {
+      const abortCtrl = new AbortController();
+      const timeoutTimer = setTimeout(() => abortCtrl.abort(), 90000);
+      try {
+        return await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${state.accessToken}`,
+            'Content-Type': `multipart/related; boundary=${boundary}`
+          },
+          body: multipartBody,
+          signal: abortCtrl.signal
+        });
+      } finally {
+        clearTimeout(timeoutTimer);
+      }
+    };
 
-    let res;
-    try {
-      res = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${state.accessToken}`,
-          'Content-Type': `multipart/related; boundary=${boundary}`
-        },
-        body: multipartBody,
-        signal: abortCtrl.signal
-      });
-    } finally {
-      clearTimeout(timeoutTimer);
+    // v3.5.6 強化：暫時性網路錯誤 / 429 / 5xx 自動指數退避重試（最多 2 次）
+    let res = null;
+    const maxMediaAttempts = 3;
+    for (let attempt = 1; attempt <= maxMediaAttempts; attempt++) {
+      try {
+        res = await doMultipartUploadOnceV356();
+        if (res.status === 401) {
+          await refreshGoogleToken();
+          res = await doMultipartUploadOnceV356();
+        }
+        const isTransientHttp = res && (res.status === 429 || (res.status >= 500 && res.status <= 599));
+        if (isTransientHttp && attempt < maxMediaAttempts) {
+          const waitMs = attempt * 600;
+          updateSyncStatus('syncing', `網路波動，自動重試上傳 (${attempt}/${maxMediaAttempts - 1})...`);
+          await new Promise(r => setTimeout(r, waitMs));
+          continue;
+        }
+        break;
+      } catch (netErr) {
+        if (attempt < maxMediaAttempts && (!netErr || netErr.name !== 'AbortError')) {
+          const waitMs = attempt * 600;
+          updateSyncStatus('syncing', `連線不穩，自動重試上傳 (${attempt}/${maxMediaAttempts - 1})...`);
+          await new Promise(r => setTimeout(r, waitMs));
+          continue;
+        }
+        throw netErr;
+      }
     }
 
-    if (res.status === 401) {
-      await refreshGoogleToken();
-      res = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${state.accessToken}`,
-          'Content-Type': `multipart/related; boundary=${boundary}`
-        },
-        body: multipartBody
-      });
-    }
-
-    if (!res.ok) {
-      const errText = await res.text();
-      throw new Error(`Google Drive API 錯誤 (${res.status}): ${errText}`);
+    if (!res || !res.ok) {
+      const errText = res ? await res.text() : '無回應';
+      throw new Error(`Google Drive API 錯誤 (${res ? res.status : 'NETWORK'}): ${errText}`);
     }
 
     const uploadedFile = await res.json();
@@ -5782,20 +5870,85 @@ async function uploadGenericFile(file) {
       body: JSON.stringify({ role: 'reader', type: 'anyone' })
     }).catch(permErr => console.warn('設定公開權限略過:', permErr));
 
-    DOM.uploadProgressBar.style.width = '100%';
-    setTimeout(() => {
-      DOM.uploadProgressBar.classList.add('hidden');
-      DOM.uploadProgressBar.style.width = '0%';
-    }, 300);
+    // 多檔並行上傳保護：僅當目前為最後一個進行中上傳時才歸零並隱藏頂部進度條
+    if ((state.activeUploadCount || 1) <= 1) {
+      DOM.uploadProgressBar.style.width = '100%';
+      setTimeout(() => {
+        if ((state.activeUploadCount || 0) === 0) {
+          DOM.uploadProgressBar.classList.add('hidden');
+          DOM.uploadProgressBar.style.width = '0%';
+        }
+      }, 300);
+    }
 
     const downloadUrl = `https://drive.google.com/uc?export=download&id=${uploadedFile.id}`;
     const previewUrl = `https://drive.google.com/file/d/${uploadedFile.id}/view?usp=sharing`;
     const directSrc = `https://drive.google.com/thumbnail?id=${uploadedFile.id}&sz=w1280`;
     const previewEmbedUrl = `https://drive.google.com/file/d/${uploadedFile.id}/preview`;
 
+    const buildFinalCardHtmlV354 = () => {
+      if (isImage || isVideo || isAudio) {
+        return buildMediaCollapseCardHtml({
+          fileId: uploadedFile.id,
+          fileName: fileName,
+          isImage: isImage,
+          isVideo: isVideo,
+          isAudio: isAudio,
+          directSrc: directSrc,
+          previewUrl: previewUrl,
+          previewEmbedUrl: previewEmbedUrl,
+          downloadUrl: downloadUrl
+        });
+      }
+      return `
+        <div class="notion-file-attachment notion-draggable-block my-2.5 p-3 rounded-xl border border-gray-200 dark:border-notion-borderDark bg-gray-50/70 dark:bg-notion-darker/70 flex items-center justify-between gap-3 group hover:border-emerald-400 dark:hover:border-emerald-600 transition" contenteditable="false" draggable="true" data-file-id="${uploadedFile.id}" data-file-name="${escapeHtml(fileName)}" data-file-size="${finalSizeDisplay}">
+          <div class="flex items-center gap-2.5 min-w-0 flex-1">
+            <span class="drag-handle cursor-grab active:cursor-grabbing text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 shrink-0" title="拖動改變位置"><i data-lucide="grip-vertical" class="w-3.5 h-3.5"></i></span>
+            <div class="w-9 h-9 rounded-lg ${badgeColor} flex items-center justify-center shrink-0">
+              <i data-lucide="${iconName}" class="w-5 h-5"></i>
+            </div>
+            <div class="min-w-0 flex-1">
+              <div class="text-xs sm:text-sm font-semibold text-gray-800 dark:text-gray-100 truncate">${escapeHtml(fileName)}</div>
+              <div class="text-[11px] text-gray-400 flex items-center gap-2 mt-0.5">
+                <span>${finalSizeDisplay}</span>
+                <span>•</span>
+                <span class="text-emerald-600 dark:text-emerald-400 font-medium">已同步至雲端</span>
+              </div>
+            </div>
+          </div>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <a href="${downloadUrl}" target="_blank" download="${escapeHtml(fileName)}" class="px-2.5 py-1 text-xs rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 font-medium flex items-center gap-1 transition shadow-2xs" title="下載此檔案">
+              <i data-lucide="download" class="w-3.5 h-3.5"></i>
+              <span>下載</span>
+            </a>
+            <a href="${previewUrl}" target="_blank" rel="noopener noreferrer" class="p-1.5 rounded-lg text-gray-400 hover:text-blue-500 hover:bg-gray-100 dark:hover:bg-gray-800 transition" title="在 Google 雲端檢視">
+              <i data-lucide="external-link" class="w-4 h-4"></i>
+            </a>
+            <button type="button" class="file-attachment-delete-btn px-2 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800 hover:bg-rose-600 hover:text-white text-xs font-bold inline-flex items-center gap-1 transition cursor-pointer" title="從筆記中刪除此檔案 (需二次確認)">
+              ${TRASH_ICON_SVG}
+              <span class="pointer-events-none">刪除</span>
+            </button>
+          </div>
+        </div>
+      `;
+    };
+
+    // 🛡️ v3.5.4 核心修復：若上傳期間使用者已切換至其他筆記（例如從筆記 A 切換到筆記 B），
+    // 絕對禁止動到目前畫面上的 DOM.editor（筆記 B），改以背景原子寫回原筆記 A！
+    if (!isStillOnOriginNote()) {
+      const bgCardHtml = buildFinalCardHtmlV354();
+      routeCompletedMediaToOriginNoteV354(originNoteKey, originNoteRef, placeholderId, bgCardHtml, fileName);
+      if (localBlobUrl) {
+        try { URL.revokeObjectURL(localBlobUrl); } catch (e) {}
+      }
+      updateSyncStatus('synced', '已安全同步回原筆記');
+      showToast(`✅ 「${fileName}」已安全歸檔回原筆記（不影響目前開啟的筆記）`, 3000);
+      return;
+    }
+
     const existingEl = document.getElementById(placeholderId);
 
-    if (isImage && existingEl && existingEl.tagName === 'DETAILS') {
+    if (isImage && existingEl && existingEl.tagName === 'DETAILS' && DOM.editor && DOM.editor.contains(existingEl)) {
       // ⚡ 圖片卡片已在 0.03s 樂觀渲染於畫面上：無縫將屬性切換為永久雲端連結，零閃爍！
       existingEl.removeAttribute('id');
       existingEl.removeAttribute('data-pending-upload');
@@ -5891,18 +6044,44 @@ async function uploadGenericFile(file) {
       initLucide();
     }
 
-    updateSyncStatus('synced', '已儲存至雲端');
+    if ((state.activeUploadCount || 1) <= 1) {
+      updateSyncStatus('synced', '已儲存至雲端');
+    } else {
+      updateSyncStatus('syncing', `尚有 ${(state.activeUploadCount || 1) - 1} 個檔案上傳中...`);
+    }
     showToast(`✅ 「${fileName}」已同步至雲端`, 2500);
     saveLocalDraftImmediately();
     triggerAutoSaveDebounce();
   } catch (err) {
     console.error('上傳檔案失敗:', err);
-    DOM.uploadProgressBar.classList.add('hidden');
+    if ((state.activeUploadCount || 1) <= 1) {
+      DOM.uploadProgressBar.classList.add('hidden');
+    }
     updateSyncStatus('error', '上傳失敗');
     showToast(`⚠️ 上傳失敗：${err.message || '請再試一次'}`);
-    const placeholder = document.getElementById(placeholderId);
-    if (placeholder) {
-      placeholder.outerHTML = `<div class="text-red-500 text-xs p-2.5 rounded-lg border border-red-200 dark:border-red-900 bg-red-50/50 dark:bg-red-950/20">⚠️ 上傳「${escapeHtml(fileName)}」未完成 (${err.message || '連線逾時'})</div>`;
+    const placeholder = isStillOnOriginNote() ? document.getElementById(placeholderId) : null;
+    if (placeholder && DOM.editor && DOM.editor.contains(placeholder)) {
+      const retryKey = 'retry_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+      window._lviFailedMediaRetryMap = window._lviFailedMediaRetryMap || new Map();
+      window._lviFailedMediaRetryMap.set(retryKey, uploadTarget);
+      const errBox = document.createElement('div');
+      errBox.className = 'text-red-600 dark:text-red-400 text-xs p-2.5 my-2 rounded-lg border border-red-200 dark:border-red-900 bg-red-50/70 dark:bg-red-950/30 flex items-center justify-between gap-2 flex-wrap';
+      errBox.setAttribute('contenteditable', 'false');
+      errBox.innerHTML = `<span class="min-w-0 break-all">⚠️ 上傳「${escapeHtml(fileName)}」未完成 (${escapeHtml(err.message || '連線逾時')})</span><button type="button" class="lvi-retry-media-upload-btn px-2.5 py-1 rounded-md bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold shrink-0 cursor-pointer" data-retry-key="${retryKey}">↻ 重試上傳</button>`;
+      placeholder.replaceWith(errBox);
+      const retryBtn = errBox.querySelector('.lvi-retry-media-upload-btn');
+      if (retryBtn) {
+        retryBtn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const fToRetry = window._lviFailedMediaRetryMap && window._lviFailedMediaRetryMap.get(retryKey);
+          if (fToRetry) {
+            window._lviFailedMediaRetryMap.delete(retryKey);
+            errBox.remove();
+            uploadGenericFile(fToRetry);
+          }
+        });
+      }
     }
   } finally {
     state.activeUploadCount = Math.max(0, (state.activeUploadCount || 1) - 1);
@@ -6930,6 +7109,12 @@ async function selectNote(noteId) {
     clearTimeout(autoSaveMaxTimer);
     autoSaveMaxTimer = null;
   }
+  if (typeof cancelPendingLocalDraftTimerV354 === 'function') {
+    cancelPendingLocalDraftTimerV354();
+  }
+  if (DOM.editor) {
+    DOM.editor.dataset.activeNoteId = '';
+  }
   state.isDirty = false;
 
   const noteMeta = state.notes.find(n => n.id === noteId || n._tempId === noteId);
@@ -6982,6 +7167,9 @@ async function selectNote(noteId) {
       !isSkeletonOrCorruptedContent(localDraft.html)
     );
 
+    if (DOM.editor) {
+      DOM.editor.dataset.activeNoteId = noteId;
+    }
     if (hasUnsyncedDraft) {
       DOM.editor.innerHTML = localDraft.html;
       if (localDraft.title && !localDraft.title.startsWith('未命名隨手筆記')) {
@@ -7000,6 +7188,9 @@ async function selectNote(noteId) {
     try { updateStats(); } catch (e) { console.warn(e); }
     try { renderOutline(); } catch (e) { console.warn(e); }
 
+    if (DOM.editor) {
+      DOM.editor.dataset.activeNoteId = noteId;
+    }
     state.titleBeforeEdit = DOM.noteTitle.value;
     state.editorSnapshotBeforeEdit = DOM.editor.innerHTML;
     state.snapshotNoteId = noteId;
@@ -7294,6 +7485,11 @@ function saveLocalDraftImmediately() {
   }
   pruneOldSyncedDrafts();
   const noteKey = state.currentNote.id || state.currentNote._tempId;
+  const _domOwnerDraft = DOM.editor ? (DOM.editor.dataset.activeNoteId || '') : '';
+  if (_domOwnerDraft && noteKey && _domOwnerDraft !== noteKey && !(state.currentNote._tempId && _domOwnerDraft === state.currentNote._tempId)) {
+    console.warn('🛡️ [跨筆記隔離鎖] 攔截本機草稿跨筆記寫入:', { domOwner: _domOwnerDraft, noteKey });
+    return;
+  }
   const cleanTitle = (DOM.noteTitle && DOM.noteTitle.value ? DOM.noteTitle.value.trim() : '') || (state.currentNote.name ? state.currentNote.name.replace(/\.md$/i, '') : '未命名筆記');
   const currentHtml = DOM.editor ? DOM.editor.innerHTML : '';
   const currentMeta = {
@@ -7569,6 +7765,11 @@ function captureCurrentNoteAtomicSnapshot() {
   }
 
   const noteKey = state.currentNote.id || state.currentNote._tempId;
+  const _domOwnerSnap = DOM.editor ? (DOM.editor.dataset.activeNoteId || '') : '';
+  if (_domOwnerSnap && noteKey && _domOwnerSnap !== noteKey && !(state.currentNote._tempId && _domOwnerSnap === state.currentNote._tempId)) {
+    console.warn('🛡️ [跨筆記隔離鎖] 攔截雲端快照跨筆記擷取:', { domOwner: _domOwnerSnap, noteKey });
+    return null;
+  }
   const rawTitle = (DOM.noteTitle && DOM.noteTitle.value ? DOM.noteTitle.value.trim() : '') || (state.currentNote.name ? state.currentNote.name.replace(/\.md$/i, '') : '') || '未命名筆記';
   if (DOM.headerTitle && state.currentView === 'editor') {
     DOM.headerTitle.textContent = rawTitle;
@@ -7715,6 +7916,9 @@ async function processCloudSaveQueue() {
 
   isProcessingCloudQueue = true;
   state.isSaving = true;
+  let hadFailedInBatch = false;
+  let hadConflictInBatch = false;
+  window._lviFailedCloudSaveMapV356 = window._lviFailedCloudSaveMapV356 || new Map();
 
   try {
     while (pendingCloudSaveMap.size > 0) {
@@ -7726,6 +7930,8 @@ async function processCloudSaveQueue() {
 
       updateSyncStatus('syncing', `正在同步「${snap.rawTitle}」...`);
       if (DOM.statAutosave) {
+        delete DOM.statAutosave.dataset.v353StatusKey;
+        DOM.statAutosave.onclick = null;
         DOM.statAutosave.innerHTML = `<svg class="w-3 h-3 text-blue-500 animate-spin inline-block mr-1" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path></svg> 正在同步「${escapeHtml(snap.rawTitle.slice(0, 12))}」...`;
       }
 
@@ -7757,6 +7963,7 @@ async function processCloudSaveQueue() {
             const conflictIntercepted = await checkAndInterceptCloudSyncConflict(effectiveNoteId, snap, matchedNoteInState);
             if (conflictIntercepted) {
               // 偵測到雲端有更新版本且內容不同：已彈出 Diff 衝突解決視窗，暫停自動覆蓋！
+              hadConflictInBatch = true;
               updateSyncStatus('error', '⚠️ 偵測到同步衝突 (請於視窗選擇解決方案)');
               continue;
             }
@@ -7784,7 +7991,7 @@ async function processCloudSaveQueue() {
           `\r\n--${boundary}--`
         ], { type: `multipart/related; boundary=${boundary}` });
 
-        let res = await fetch(url, {
+        const sendNoteUploadOnceV356 = async (targetUrl) => fetch(targetUrl, {
           method: method,
           headers: {
             Authorization: `Bearer ${state.accessToken}`,
@@ -7794,34 +8001,44 @@ async function processCloudSaveQueue() {
           keepalive: multipartBody.size < 60000
         });
 
-        if (!res.ok && res.status === 400 && parentParam && effectiveNoteId) {
-          url = `https://www.googleapis.com/upload/drive/v3/files/${effectiveNoteId}?uploadType=multipart`;
-          res = await fetch(url, {
-            method: method,
-            headers: {
-              Authorization: `Bearer ${state.accessToken}`,
-              'Content-Type': `multipart/related; boundary=${boundary}`
-            },
-            body: multipartBody
-          });
+        // v3.5.6 強化：暫時性 HTTP 429 / 5xx 或網路瞬斷自動指數退避重試（最多 2 次）
+        let res = null;
+        const maxSaveAttempts = 3;
+        for (let attempt = 1; attempt <= maxSaveAttempts; attempt++) {
+          try {
+            res = await sendNoteUploadOnceV356(url);
+            if (!res.ok && res.status === 400 && parentParam && effectiveNoteId) {
+              url = `https://www.googleapis.com/upload/drive/v3/files/${effectiveNoteId}?uploadType=multipart`;
+              res = await sendNoteUploadOnceV356(url);
+            }
+            if (res.status === 401) {
+              await refreshGoogleToken();
+              res = await sendNoteUploadOnceV356(url);
+            }
+            const isTransientHttp = res && (res.status === 429 || (res.status >= 500 && res.status <= 599));
+            if (isTransientHttp && attempt < maxSaveAttempts) {
+              updateSyncStatus('syncing', `網路波動，自動重試同步 (${attempt}/${maxSaveAttempts - 1})...`);
+              await new Promise(r => setTimeout(r, attempt * 500));
+              continue;
+            }
+            break;
+          } catch (netErr) {
+            if (attempt < maxSaveAttempts) {
+              updateSyncStatus('syncing', `連線不穩，自動重試同步 (${attempt}/${maxSaveAttempts - 1})...`);
+              await new Promise(r => setTimeout(r, attempt * 500));
+              continue;
+            }
+            throw netErr;
+          }
         }
 
-        if (res.status === 401) {
-          await refreshGoogleToken();
-          res = await fetch(url, {
-            method: method,
-            headers: {
-              Authorization: `Bearer ${state.accessToken}`,
-              'Content-Type': `multipart/related; boundary=${boundary}`
-            },
-            body: multipartBody
-          });
+        if (!res || !res.ok) {
+          const errText = res ? await res.text() : '網路連線失敗';
+          throw new Error(`Google Drive API 回應錯誤 (HTTP ${res ? res.status : 'NETWORK'}): ${errText}`);
         }
 
-        if (!res.ok) {
-          const errText = await res.text();
-          throw new Error(`Google Drive API 回應錯誤 (HTTP ${res.status}): ${errText}`);
-        }
+        // 成功後移除失敗重試記錄
+        window._lviFailedCloudSaveMapV356.delete(snapKey);
 
         const savedFile = await res.json();
         const finalCloudId = savedFile.id || effectiveNoteId;
@@ -7910,6 +8127,9 @@ async function processCloudSaveQueue() {
         if (state.currentNote && (state.currentNote === snap.noteRef || (snap.tempId && state.currentNote._tempId === snap.tempId) || (finalCloudId && state.currentNote.id === finalCloudId))) {
           state.currentNote.id = finalCloudId;
           state.currentNote.parentId = targetFolderId;
+          if (DOM.editor && finalCloudId) {
+            DOM.editor.dataset.activeNoteId = finalCloudId;
+          }
           localStorage.setItem('lvi_last_active_note_id', finalCloudId);
         }
 
@@ -7924,21 +8144,29 @@ async function processCloudSaveQueue() {
           newerSnap.noteId = finalCloudId;
         }
 
-        try { updateNoteSearchIndex(finalCloudId, snap.updatedIso, snap.markdownBody); } catch (e) {}
-        saveSwrCacheSnapshot();
-        renderWorkTagLists();
-        renderSidebarTags();
-        renderNotesList();
-        if (state.currentView === 'editor') renderBreadcrumbs();
+        if (typeof schedulePostCloudUploadRefreshV353 === 'function') {
+          schedulePostCloudUploadRefreshV353(finalCloudId, snap);
+        } else {
+          try { updateNoteSearchIndex(finalCloudId, snap.updatedIso, snap.markdownBody); } catch (e) {}
+          saveSwrCacheSnapshot();
+          renderWorkTagLists();
+          renderSidebarTags();
+          renderNotesList();
+          if (state.currentView === 'editor') renderBreadcrumbs();
+        }
       } catch (e) {
+        hadFailedInBatch = true;
         console.error(`儲存筆記「${snap.rawTitle}」失敗:`, e);
+        window._lviFailedCloudSaveMapV356.set(snap.key, snap);
         try {
           localStorage.setItem('lvi_emergency_draft_' + (snap.noteId || snap.key), snap.fullContent);
         } catch (err) {}
         updateSyncStatus('error', '儲存失敗 (已保底存於本機)');
         if (DOM.statAutosave) {
+          DOM.statAutosave.dataset.v353StatusKey = 'error';
           DOM.statAutosave.innerHTML = `<span class="text-red-500 font-medium cursor-pointer hover:underline" title="${escapeHtml(e.message || '')}">⚠️ 同步失敗 (已存於本機，點此重試)</span>`;
           DOM.statAutosave.onclick = () => {
+            window._lviFailedCloudSaveMapV356.delete(snap.key);
             pendingCloudSaveMap.set(snap.key, snap);
             processCloudSaveQueue();
           };
@@ -7948,10 +8176,15 @@ async function processCloudSaveQueue() {
       }
     }
 
-    if (pendingCloudSaveMap.size === 0) {
-      updateSyncStatus('synced', '已儲存');
+    // 🛡️ v3.5.6 修復：僅當整批無失敗、無衝突、佇列清空且使用者未繼續編輯時，才顯示已同步（絕不覆蓋失敗／衝突狀態）
+    if (pendingCloudSaveMap.size === 0 && !hadFailedInBatch && !hadConflictInBatch && !state.isDirty) {
+      const nowTime = new Date();
+      const hhmm = `${String(nowTime.getHours()).padStart(2, '0')}:${String(nowTime.getMinutes()).padStart(2, '0')}`;
+      updateSyncStatus('synced', `已同步 ${hhmm}`);
       if (DOM.statAutosave) {
-        DOM.statAutosave.innerHTML = '<span class="text-emerald-500 font-medium">✓ 已自動同步至 Google Drive</span>';
+        DOM.statAutosave.onclick = null;
+        DOM.statAutosave.dataset.v353StatusKey = 'synced_' + hhmm;
+        DOM.statAutosave.innerHTML = `<span class="text-emerald-500 font-medium">✓ 已自動同步至 Google Drive (${hhmm})</span>`;
       }
     }
   } finally {
@@ -11136,7 +11369,11 @@ async function createQuickNote() {
   renderBreadcrumbs();
   updatePinButtonUI(false);
 
+  if (typeof cancelPendingLocalDraftTimerV354 === 'function') {
+    cancelPendingLocalDraftTimerV354();
+  }
   DOM.editor.innerHTML = '<p><br></p>';
+  DOM.editor.dataset.activeNoteId = initTempId;
   state.isDirty = true;
   
   switchView('editor');
@@ -21102,14 +21339,22 @@ saveWorkspaceConfigToDrive = async function() {
       caseItems: Array.isArray(state.caseItems) ? state.caseItems : [],
       deletedCaseIds: Array.isArray(state.deletedCaseIds) ? state.deletedCaseIds : [],
       updatedAt: new Date().toISOString(),
-      source: 'Google Drive Cloud Truth v2.9.5'
-    }, null, 2);
-
-    const q = `'${state.folderId}' in parents and name = 'cloudnotes_workspace_config.json' and trashed = false`;
-    const res = await fetch(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name)&orderBy=modifiedTime desc`, {
-      headers: { Authorization: `Bearer ${state.accessToken}` }
+      source: 'Google Drive Cloud Truth v3.5.3'
     });
-    const data = await res.json();
+
+    let data = { files: [] };
+    if (state.workspaceConfigFileId) {
+      data = { files: [{ id: state.workspaceConfigFileId }] };
+    } else {
+      const q = `'${state.folderId}' in parents and name = 'cloudnotes_workspace_config.json' and trashed = false`;
+      const res = await fetch(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name)&orderBy=modifiedTime desc`, {
+        headers: { Authorization: `Bearer ${state.accessToken}` }
+      });
+      data = await res.json();
+      if (data && Array.isArray(data.files) && data.files.length > 0) {
+        state.workspaceConfigFileId = data.files[0].id;
+      }
+    }
 
     const boundary = '-------CloudNotesConfigBoundary7788';
     const delimiter = '\r\n--' + boundary + '\r\n';
@@ -29720,7 +29965,7 @@ function savePersistentActionHistory() {
         snapshotPayload: dehydrateHistoryValue(rec.snapshotPayload || null, pool, poolMap)
       }));
       return JSON.stringify({
-        version: 'v3.5.1',
+        version: 'v3.5.6',
         maxSteps: PERSISTENT_MAX_STEPS,
         historyIndex: Math.max(-1, Math.min(records.length - 1, state.historyIndex - idxOffset)),
         pool,
@@ -32205,7 +32450,7 @@ savePersistentActionHistory = function() {
     }));
 
     const fullJson = JSON.stringify({
-      version: 'v3.5.1',
+      version: 'v3.5.6',
       maxSteps: PERSISTENT_MAX_STEPS,
       historyIndex: Math.max(-1, Math.min(records.length - 1, state.historyIndex)),
       pool,
@@ -32235,7 +32480,7 @@ savePersistentActionHistory = function() {
             snapshotPayload: dehydrateHistoryValue(rec.snapshotPayload || null, subPool, subMap)
           }));
           localStorage.setItem(PERSISTENT_ACTION_HISTORY_KEY, JSON.stringify({
-            version: 'v3.5.1',
+            version: 'v3.5.6',
             maxSteps: PERSISTENT_MAX_STEPS,
             historyIndex: Math.max(-1, Math.min(subRecords.length - 1, state.historyIndex - offset)),
             pool: subPool,
@@ -41292,18 +41537,18 @@ function renderDocsView() {
   const machines = getAllAvailableDocMachines();
   const docTypes = getAllAvailableDocTypes();
 
-  // 更新篩選下拉選單（即時連動機型分類）
+  // 更新篩選下拉選單（即時連動機型分類，去除冗餘圖示保持俐落）
   const filterMachineSel = document.getElementById('docs-filter-machine');
   if (filterMachineSel) {
     const cur = state.docFilterMachine || '';
-    filterMachineSel.innerHTML = `<option value="">🚜 全部機台 (${machines.length})</option>` +
-      machines.map(m => `<option value="${escapeDocHtmlV350(m)}" ${m === cur ? 'selected' : ''}>🚜 ${escapeDocHtmlV350(m)}</option>`).join('');
+    filterMachineSel.innerHTML = `<option value="">全部機台 (${machines.length})</option>` +
+      machines.map(m => `<option value="${escapeDocHtmlV350(m)}" ${m === cur ? 'selected' : ''}>${escapeDocHtmlV350(m)}</option>`).join('');
   }
   const filterTypeSel = document.getElementById('docs-filter-type');
   if (filterTypeSel) {
     const cur = state.docFilterType || '';
-    filterTypeSel.innerHTML = `<option value="">📂 全部文件種類</option>` +
-      docTypes.map(t => `<option value="${escapeDocHtmlV350(t)}" ${t === cur ? 'selected' : ''}>📂 ${escapeDocHtmlV350(t)}</option>`).join('');
+    filterTypeSel.innerHTML = `<option value="">全部種類</option>` +
+      docTypes.map(t => `<option value="${escapeDocHtmlV350(t)}" ${t === cur ? 'selected' : ''}>${escapeDocHtmlV350(t)}</option>`).join('');
   }
 
   const q = String(state.docFilterSearch || '').trim().toLowerCase();
@@ -41335,7 +41580,7 @@ function renderDocsView() {
 
   const subtitleEl = document.getElementById('docs-header-stats-subtitle');
   if (subtitleEl) {
-    subtitleEl.textContent = `機台分類 ${machines.length} ・ 最新文件 ${totalLatest} 份 ・ 歷史版本 ${totalHistory} 份（共 ${(state.docLibrary || []).length} 份）`;
+    subtitleEl.textContent = `${machines.length} 機台 · ${totalLatest} 份最新 · ${totalHistory} 份歷史（共 ${(state.docLibrary || []).length} 份）`;
   }
   updateSidebarDocsCountBadge();
 
@@ -41348,12 +41593,15 @@ function renderDocsView() {
 
   if (displayMachines.length === 0) {
     container.innerHTML = `
-      <div class="text-center py-12 px-4 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 bg-white/70 dark:bg-slate-900/50">
-        <div class="text-3xl mb-2">📂</div>
-        <div class="font-bold text-sm text-slate-700 dark:text-slate-200">目前沒有符合條件的文件或手冊</div>
-        <div class="text-xs text-slate-500 mt-1">請點擊上方「＋ 上傳並自動歸類」或直接拖曳檔案進入，系統將自動為您歸檔至對應機台與文件種類。</div>
+      <div class="lvi-docs-empty-state">
+        <i data-lucide="folder-open" class="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto mb-2"></i>
+        <div class="font-semibold text-sm text-slate-700 dark:text-slate-200">目前沒有符合條件的文件或手冊</div>
+        <div class="text-xs text-slate-500 dark:text-slate-400 mt-1">點擊上方「上傳檔案」或將檔案拖曳至此，系統會自動歸檔至對應機台與種類。</div>
       </div>
     `;
+    if (typeof lucide !== 'undefined' && lucide.createIcons) {
+      try { lucide.createIcons(); } catch (e) {}
+    }
     return;
   }
 
@@ -41367,100 +41615,115 @@ function renderDocsView() {
 
   container.innerHTML = displayMachines.map(machine => {
     const mDocs = filteredDocs.filter(d => d.machine === machine);
+    const isEmptyMachine = mDocs.length === 0;
     const isCollapsed = Boolean(state.docCollapsedMachines[machine]);
     const typesInMachine = Array.from(new Set(mDocs.map(d => d.docType)));
     const latestCount = typesInMachine.length;
     const historyCount = Math.max(0, mDocs.length - latestCount);
 
-    let bodyHtml = '';
-    if (!isCollapsed) {
-      if (typesInMachine.length === 0) {
-        bodyHtml = `
-          <div class="lvi-doc-machine-body">
-            <div class="flex items-center justify-between flex-wrap gap-2 text-xs text-slate-400 py-1">
-              <span>尚無歸檔文件</span>
-              <button type="button" class="lvi-doc-action-btn doc-quick-upload-machine-btn" data-machine="${escapeDocHtmlV350(machine)}">＋ 上傳至 ${escapeDocHtmlV350(machine)}</button>
+    // 空白機台以精簡單列呈現，大幅降低視覺雜訊
+    if (isEmptyMachine) {
+      return `
+        <div class="lvi-doc-machine-card is-empty" data-machine-card="${escapeDocHtmlV350(machine)}">
+          <div class="lvi-doc-machine-header is-empty-row">
+            <div class="lvi-doc-machine-title-wrap">
+              <span class="lvi-doc-machine-dot"></span>
+              <span class="lvi-doc-machine-name text-slate-500 dark:text-slate-400">${escapeDocHtmlV350(machine)}</span>
+              <span class="lvi-doc-machine-meta">尚無文件</span>
             </div>
+            <button type="button" class="lvi-doc-subtle-btn doc-quick-upload-machine-btn" data-machine="${escapeDocHtmlV350(machine)}">＋ 上傳</button>
           </div>
-        `;
-      } else {
-        const typeFoldersHtml = typesInMachine.map(docType => {
-          const sorted = mDocs
-            .filter(d => d.docType === docType)
-            .sort((a, b) => {
-              const diff = (Number(b.fileLastModified) || 0) - (Number(a.fileLastModified) || 0);
-              return diff !== 0 ? diff : ((Number(b.archivedAt) || 0) - (Number(a.archivedAt) || 0));
-            });
-          const latest = sorted[0];
-          const histories = sorted.slice(1);
-
-          const historyHtml = histories.length > 0 ? `
-            <details class="lvi-doc-history-details" data-history-bucket="${escapeDocHtmlV350(machine)}:::${escapeDocHtmlV350(docType)}">
-              <summary>🗂️ 歷史文件夾（${histories.length} 份舊版本，依檔案修改日期由新到舊）</summary>
-              <div class="mt-1">
-                ${histories.map(h => `
-                  <div class="lvi-doc-history-row" data-doc-id="${escapeDocHtmlV350(h.id)}">
-                    <div class="min-w-0 flex-1">
-                      <div class="lvi-doc-filename text-slate-700 dark:text-slate-200">📄 ${escapeDocHtmlV350(h.fileName)}</div>
-                      <div class="text-[11px] text-slate-500 dark:text-slate-400">
-                        檔案修改日期：${formatDocTimestampV350(h.fileLastModified)} ・ ${formatDocFileSizeV350(h.fileSize)}${h.note ? ` ・ 備註：${escapeDocHtmlV350(h.note)}` : ''}
-                      </div>
-                    </div>
-                    <div class="lvi-doc-actions">
-                      <button type="button" class="lvi-doc-action-btn doc-dl-btn" data-doc-id="${escapeDocHtmlV350(h.id)}">⬇️ 下載</button>
-                      <button type="button" class="lvi-doc-action-btn doc-move-btn" data-doc-id="${escapeDocHtmlV350(h.id)}">📦 調整路徑</button>
-                      <button type="button" class="lvi-doc-action-btn danger doc-del-btn" data-doc-id="${escapeDocHtmlV350(h.id)}">🗑️ 刪除</button>
-                    </div>
-                  </div>
-                `).join('')}
-              </div>
-            </details>
-          ` : `
-            <div class="mt-2 text-[11px] text-slate-400">🗂️ 歷史文件夾（目前 0 份舊版本）</div>
-          `;
-
-          return `
-            <div class="lvi-doc-type-folder" data-machine="${escapeDocHtmlV350(machine)}" data-doctype="${escapeDocHtmlV350(docType)}">
-              <div class="lvi-doc-type-header">
-                <div class="flex items-center gap-2">
-                  <span class="font-bold text-xs sm:text-sm text-sky-700 dark:text-sky-300">📂 ${escapeDocHtmlV350(docType)}</span>
-                  <span class="text-[11px] px-2 py-0.5 rounded-full bg-slate-200/80 dark:bg-slate-700 text-slate-600 dark:text-slate-300 font-semibold">最新 1 ・ 歷史 ${histories.length}</span>
-                </div>
-                <button type="button" class="lvi-doc-action-btn doc-quick-upload-bucket-btn" data-machine="${escapeDocHtmlV350(machine)}" data-doctype="${escapeDocHtmlV350(docType)}">＋ 上傳新版</button>
-              </div>
-              <div class="lvi-doc-latest-card" data-latest-doc-id="${escapeDocHtmlV350(latest.id)}">
-                <div class="min-w-0 flex-1">
-                  <div class="flex items-center flex-wrap gap-1.5">
-                    <span class="lvi-doc-latest-badge">最新文件</span>
-                    <span class="lvi-doc-filename text-xs sm:text-sm text-slate-900 dark:text-slate-100">📄 ${escapeDocHtmlV350(latest.fileName)}</span>
-                  </div>
-                  <div class="text-[11px] text-slate-600 dark:text-slate-300 mt-1">
-                    🕒 檔案最後修改日期：<strong>${formatDocTimestampV350(latest.fileLastModified)}</strong> ・ ${formatDocFileSizeV350(latest.fileSize)}${latest.note ? ` ・ 📝 ${escapeDocHtmlV350(latest.note)}` : ''}
-                  </div>
-                </div>
-                <div class="lvi-doc-actions">
-                  <button type="button" class="lvi-doc-action-btn doc-dl-btn" data-doc-id="${escapeDocHtmlV350(latest.id)}">⬇️ 下載</button>
-                  <button type="button" class="lvi-doc-action-btn doc-move-btn" data-doc-id="${escapeDocHtmlV350(latest.id)}">📦 調整路徑</button>
-                  <button type="button" class="lvi-doc-action-btn danger doc-del-btn" data-doc-id="${escapeDocHtmlV350(latest.id)}">🗑️ 刪除</button>
-                </div>
-              </div>
-              ${historyHtml}
-            </div>
-          `;
-        }).join('');
-        bodyHtml = `<div class="lvi-doc-machine-body">${typeFoldersHtml}</div>`;
-      }
+        </div>
+      `;
     }
 
+    let bodyHtml = '';
+    if (!isCollapsed) {
+      const typeFoldersHtml = typesInMachine.map(docType => {
+        const sorted = mDocs
+          .filter(d => d.docType === docType)
+          .sort((a, b) => {
+            const diff = (Number(b.fileLastModified) || 0) - (Number(a.fileLastModified) || 0);
+            return diff !== 0 ? diff : ((Number(b.archivedAt) || 0) - (Number(a.archivedAt) || 0));
+          });
+        const latest = sorted[0];
+        const histories = sorted.slice(1);
+
+        // 僅於確有舊版本時顯示歷史版本收合列（0 份時不渲染以保持畫面純淨）
+        const historyHtml = histories.length > 0 ? `
+          <details class="lvi-doc-history-details" data-history-bucket="${escapeDocHtmlV350(machine)}:::${escapeDocHtmlV350(docType)}">
+            <summary>
+              <span class="lvi-doc-history-caret">▸</span>
+              <span>歷史版本 (${histories.length})</span>
+            </summary>
+            <div class="lvi-doc-history-list">
+              ${histories.map(h => `
+                <div class="lvi-doc-history-row" data-doc-id="${escapeDocHtmlV350(h.id)}">
+                  <div class="lvi-doc-file-info">
+                    <div class="lvi-doc-filename text-slate-600 dark:text-slate-300">${escapeDocHtmlV350(h.fileName)}</div>
+                    <div class="lvi-doc-file-meta">
+                      <span>${formatDocTimestampV350(h.fileLastModified)}</span>
+                      <span>·</span>
+                      <span>${formatDocFileSizeV350(h.fileSize)}</span>
+                      ${h.note ? `<span>·</span><span class="lvi-doc-note-chip">${escapeDocHtmlV350(h.note)}</span>` : ''}
+                    </div>
+                  </div>
+                  <div class="lvi-doc-actions">
+                    <button type="button" class="lvi-doc-action-btn doc-dl-btn" data-doc-id="${escapeDocHtmlV350(h.id)}" title="下載此版本">下載</button>
+                    <button type="button" class="lvi-doc-action-btn doc-move-btn" data-doc-id="${escapeDocHtmlV350(h.id)}" title="調整歸檔路徑">路徑</button>
+                    <button type="button" class="lvi-doc-action-btn danger doc-del-btn" data-doc-id="${escapeDocHtmlV350(h.id)}" title="刪除檔案">刪除</button>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          </details>
+        ` : '';
+
+        return `
+          <div class="lvi-doc-type-folder" data-machine="${escapeDocHtmlV350(machine)}" data-doctype="${escapeDocHtmlV350(docType)}">
+            <div class="lvi-doc-type-header">
+              <div class="flex items-center gap-2 min-w-0">
+                <span class="lvi-doc-type-pill">${escapeDocHtmlV350(docType)}</span>
+                ${histories.length > 0 ? `<span class="lvi-doc-type-count">+${histories.length} 舊版</span>` : ''}
+              </div>
+              <button type="button" class="lvi-doc-subtle-btn doc-quick-upload-bucket-btn" data-machine="${escapeDocHtmlV350(machine)}" data-doctype="${escapeDocHtmlV350(docType)}">＋ 新版</button>
+            </div>
+            <div class="lvi-doc-latest-card" data-latest-doc-id="${escapeDocHtmlV350(latest.id)}">
+              <div class="lvi-doc-file-info">
+                <div class="lvi-doc-latest-title-row">
+                  <span class="lvi-doc-latest-badge">最新</span>
+                  <span class="lvi-doc-filename text-slate-900 dark:text-slate-100">${escapeDocHtmlV350(latest.fileName)}</span>
+                </div>
+                <div class="lvi-doc-file-meta">
+                  <span>${formatDocTimestampV350(latest.fileLastModified)}</span>
+                  <span>·</span>
+                  <span>${formatDocFileSizeV350(latest.fileSize)}</span>
+                  ${latest.note ? `<span>·</span><span class="lvi-doc-note-chip">${escapeDocHtmlV350(latest.note)}</span>` : ''}
+                </div>
+              </div>
+              <div class="lvi-doc-actions">
+                <button type="button" class="lvi-doc-action-btn primary doc-dl-btn" data-doc-id="${escapeDocHtmlV350(latest.id)}" title="下載最新版本">下載</button>
+                <button type="button" class="lvi-doc-action-btn doc-move-btn" data-doc-id="${escapeDocHtmlV350(latest.id)}" title="調整歸檔路徑">路徑</button>
+                <button type="button" class="lvi-doc-action-btn danger doc-del-btn" data-doc-id="${escapeDocHtmlV350(latest.id)}" title="刪除檔案">刪除</button>
+              </div>
+            </div>
+            ${historyHtml}
+          </div>
+        `;
+      }).join('');
+      bodyHtml = `<div class="lvi-doc-machine-body">${typeFoldersHtml}</div>`;
+    }
+
+    const metaText = historyCount > 0 ? `${latestCount} 最新 · ${historyCount} 歷史` : `${latestCount} 份最新`;
     return `
       <div class="lvi-doc-machine-card" data-machine-card="${escapeDocHtmlV350(machine)}">
         <div class="lvi-doc-machine-header" data-toggle-machine="${escapeDocHtmlV350(machine)}">
-          <div class="flex items-center gap-2 min-w-0">
-            <span class="text-sm">${isCollapsed ? '▶' : '▼'}</span>
-            <span class="font-extrabold text-sm text-slate-800 dark:text-slate-100 truncate">📁 ${escapeDocHtmlV350(machine)}</span>
-            <span class="text-[11px] px-2 py-0.5 rounded-full bg-sky-100 dark:bg-sky-900/60 text-sky-700 dark:text-sky-300 font-bold shrink-0">最新 ${latestCount} ・ 歷史 ${historyCount}</span>
+          <div class="lvi-doc-machine-title-wrap">
+            <span class="lvi-doc-chevron">${isCollapsed ? '▸' : '▾'}</span>
+            <span class="lvi-doc-machine-name">${escapeDocHtmlV350(machine)}</span>
+            <span class="lvi-doc-machine-meta">${metaText}</span>
           </div>
-          <span class="text-[11px] text-slate-500 dark:text-slate-400 shrink-0">${typesInMachine.length} 種文件</span>
+          <button type="button" class="lvi-doc-subtle-btn doc-quick-upload-machine-btn" data-machine="${escapeDocHtmlV350(machine)}" title="上傳檔案至 ${escapeDocHtmlV350(machine)}">＋ 上傳</button>
         </div>
         ${bodyHtml}
       </div>
@@ -41804,4 +42067,451 @@ try {
   initDocManagerModuleV350();
 } catch (e) {
   console.warn('initDocManagerModuleV350 error:', e);
+}
+
+
+// ==================== v3.5.2 文件/手冊管理鍵盤操作與機型同步強化 ====================
+(function initDocManagerV352Polish() {
+  const typeNewInp = document.getElementById('doc-type-new-input');
+  const typeAddBtn = document.getElementById('doc-type-add-btn');
+  if (typeNewInp && typeAddBtn && !typeNewInp._enterBoundV352) {
+    typeNewInp._enterBoundV352 = true;
+    typeNewInp.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        typeAddBtn.click();
+      }
+    });
+  }
+
+  const confirmModal = document.getElementById('doc-archive-confirm-modal');
+  const typeMgrModal = document.getElementById('doc-type-manager-modal');
+  if (confirmModal && !confirmModal._backdropBoundV352) {
+    confirmModal._backdropBoundV352 = true;
+    confirmModal.addEventListener('click', (e) => {
+      if (e.target === confirmModal) {
+        delete confirmModal.dataset.moveDocId;
+        closeDocArchiveConfirmModal();
+      }
+    });
+  }
+  if (typeMgrModal && !typeMgrModal._backdropBoundV352) {
+    typeMgrModal._backdropBoundV352 = true;
+    typeMgrModal.addEventListener('click', (e) => {
+      if (e.target === typeMgrModal) {
+        state.docTypeEditingName = null;
+        typeMgrModal.classList.add('hidden');
+      }
+    });
+  }
+
+  if (!window._docEscapeBoundV352) {
+    window._docEscapeBoundV352 = true;
+    window.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      if (confirmModal && !confirmModal.classList.contains('hidden')) {
+        delete confirmModal.dataset.moveDocId;
+        closeDocArchiveConfirmModal();
+      } else if (typeMgrModal && !typeMgrModal.classList.contains('hidden') && !document.querySelector('.doc-type-rename-input')) {
+        state.docTypeEditingName = null;
+        typeMgrModal.classList.add('hidden');
+      }
+    });
+  }
+
+  // 當機型分類管理視窗關閉時，若正位於「文件/手冊管理」視圖則自動重繪以同步最新機型清單
+  const tagMgrModal = document.getElementById('tag-manager-modal');
+  if (tagMgrModal && typeof MutationObserver !== 'undefined' && !tagMgrModal._docsSyncObservedV352) {
+    tagMgrModal._docsSyncObservedV352 = true;
+    const obs = new MutationObserver(() => {
+      if (tagMgrModal.classList.contains('hidden') && state.currentView === 'docs') {
+        renderDocsView();
+      }
+    });
+    obs.observe(tagMgrModal, { attributes: true, attributeFilter: ['class'] });
+  }
+})();
+
+
+
+// ============================================================================
+// ⚡ LVI_Note v3.5.3 超流暢 Google Drive 上傳與零吃字引擎 (Zero-Stutter Drive Sync Engine)
+// 1. 合併鍵盤輸入期間的本機草稿寫入（350ms 防抖 + IME 避讓，失焦／切頁／離開立即同步落盤）
+// 2. 狀態列文字去重，杜絕每次敲字重排 DOM.statAutosave
+// 3. 將 150 篇筆記的 saveSwrCacheSnapshot() 移至 requestIdleCallback 閒置期執行（離開頁面前強制立即落盤）
+// 4. 上傳前內容指紋去重（未變更不重複打 Drive API）+ 上傳完成後延後至閒置期重繪側邊欄（純內文修改免重建側邊欄）
+// 5. 工作區設定檔（cloudnotes_workspace_config.json）1500ms 尾端合併防抖 + 快取 fileId（省去每次搜尋 GET）
+// ============================================================================
+
+const _v353Idle = (cb, timeoutMs = 1200) => {
+  if (typeof window.requestIdleCallback === 'function') {
+    return window.requestIdleCallback(cb, { timeout: timeoutMs });
+  }
+  return setTimeout(() => cb({ didTimeout: true, timeRemaining: () => 16 }), 60);
+};
+
+let _v353LocalDraftTimer = null;
+let _v353SwrIdleHandle = null;
+let _v353PostUploadIdleHandle = null;
+let _v353WsConfigDebounceTimer = null;
+let _v353PendingPostUploadPayload = null;
+const _v353LastUploadedFingerprintMap = new Map();
+
+function computeFastUploadFingerprintV353(snap) {
+  if (!snap) return '';
+  const str = `${snap.fileName || ''}|${JSON.stringify(snap.meta || {})}|${snap.fullContent || ''}`;
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `${str.length}_${(h >>> 0).toString(16)}`;
+}
+
+function setAutosaveStatusFastV353(key, htmlContent) {
+  if (!DOM.statAutosave) return;
+  if (DOM.statAutosave.dataset.v353StatusKey === key) return;
+  DOM.statAutosave.dataset.v353StatusKey = key;
+  DOM.statAutosave.innerHTML = htmlContent;
+}
+
+// 1. 合併本機草稿寫入：打字過程絕不每次按鍵都同步讀 innerHTML + JSON.stringify + localStorage.setItem
+const _origSaveLocalDraftImmediatelyV353 = typeof saveLocalDraftImmediately === 'function' ? saveLocalDraftImmediately : null;
+
+function flushLocalDraftImmediatelyV353() {
+  if (_v353LocalDraftTimer) {
+    clearTimeout(_v353LocalDraftTimer);
+    _v353LocalDraftTimer = null;
+  }
+  if (_origSaveLocalDraftImmediatelyV353) {
+    try { _origSaveLocalDraftImmediatelyV353(); } catch (e) {}
+  }
+}
+
+function scheduleLocalDraftSaveV353() {
+  if (_v353LocalDraftTimer) clearTimeout(_v353LocalDraftTimer);
+  _v353LocalDraftTimer = setTimeout(() => {
+    _v353LocalDraftTimer = null;
+    if (state.isImeComposing) {
+      scheduleLocalDraftSaveV353();
+      return;
+    }
+    if (_origSaveLocalDraftImmediatelyV353) {
+      try { _origSaveLocalDraftImmediatelyV353(); } catch (e) {}
+    }
+  }, 350);
+}
+
+// 2. 閒置期合併 SWR 快照寫入（避免每次操作都同步序列化 150 篇筆記卡住畫面）
+const _origSaveSwrCacheSnapshotV353 = typeof saveSwrCacheSnapshot === 'function' ? saveSwrCacheSnapshot : null;
+
+function flushSwrCacheSnapshotImmediatelyV353() {
+  if (_v353SwrIdleHandle) {
+    try {
+      if (typeof window.cancelIdleCallback === 'function') window.cancelIdleCallback(_v353SwrIdleHandle);
+      else clearTimeout(_v353SwrIdleHandle);
+    } catch (e) {}
+    _v353SwrIdleHandle = null;
+  }
+  if (_origSaveSwrCacheSnapshotV353) {
+    try { _origSaveSwrCacheSnapshotV353(); } catch (e) {}
+  }
+}
+
+saveSwrCacheSnapshot = function() {
+  if (!_origSaveSwrCacheSnapshotV353) return;
+  if (_v353SwrIdleHandle) return;
+  _v353SwrIdleHandle = _v353Idle(() => {
+    _v353SwrIdleHandle = null;
+    // 若剛好在注音選字中或 500ms 內有打字，往後順延一次，絕不搶佔輸入主執行緒
+    if (state.isImeComposing || (Date.now() - (state.lastEditorKeyActivityAt || 0)) < 500) {
+      setTimeout(() => saveSwrCacheSnapshot(), 600);
+      return;
+    }
+    try { _origSaveSwrCacheSnapshotV353(); } catch (e) {}
+  }, 1200);
+};
+
+// 3. 上傳完成後的側邊欄與搜尋索引更新改為閒置期執行（不打斷繼續打字，純內文修改略過側邊欄整棵重建）
+function schedulePostCloudUploadRefreshV353(finalCloudId, snap) {
+  const prevFp = _v353LastUploadedFingerprintMap.get(finalCloudId) || '';
+  const newFp = computeFastUploadFingerprintV353(snap);
+  _v353LastUploadedFingerprintMap.set(finalCloudId, newFp);
+
+  const prevMetaKey = _v353PendingPostUploadPayload ? _v353PendingPostUploadPayload.metaChanged : false;
+  const metaSig = `${snap.fileName || ''}|${JSON.stringify(snap.meta || {})}`;
+  const lastMetaSig = snap.noteRef && snap.noteRef._v353LastMetaSig;
+  const metaChanged = prevMetaKey || !lastMetaSig || lastMetaSig !== metaSig;
+  if (snap.noteRef) snap.noteRef._v353LastMetaSig = metaSig;
+
+  _v353PendingPostUploadPayload = { finalCloudId, snap, metaChanged };
+
+  if (_v353PostUploadIdleHandle) return;
+  const runDeferredRefresh = () => {
+    _v353PostUploadIdleHandle = null;
+    if (state.isImeComposing || (Date.now() - (state.lastEditorKeyActivityAt || 0)) < 750) {
+      _v353PostUploadIdleHandle = setTimeout(runDeferredRefresh, 800);
+      return;
+    }
+    const payload = _v353PendingPostUploadPayload;
+    _v353PendingPostUploadPayload = null;
+    if (!payload) return;
+    try { updateNoteSearchIndex(payload.finalCloudId, payload.snap.updatedIso, payload.snap.markdownBody); } catch (e) {}
+    saveSwrCacheSnapshot();
+    if (payload.metaChanged) {
+      try { renderWorkTagLists(); } catch (e) {}
+      try { renderSidebarTags(); } catch (e) {}
+      try { renderNotesList(); } catch (e) {}
+      if (state.currentView === 'editor') {
+        try { renderBreadcrumbs(); } catch (e) {}
+      }
+    }
+  };
+  _v353PostUploadIdleHandle = _v353Idle(runDeferredRefresh, 1500);
+}
+
+// 4. 覆寫 triggerAutoSaveDebounce：按鍵階段 0 同步重運算、0 重複改寫狀態列 DOM
+triggerAutoSaveDebounce = function() {
+  if (state.isLoadingNote) return;
+  bumpEditorMutationSeq();
+  state.isDirty = true;
+  hideDeferredCloudUpdateBanner();
+  scheduleLocalDraftSaveV353();
+
+  setAutosaveStatusFastV353('editing', '<span class="text-blue-500 font-medium">✍️ 編輯中 (本機自動保護中)...</span>');
+
+  if (autoSaveMaxTimer) {
+    clearTimeout(autoSaveMaxTimer);
+    autoSaveMaxTimer = null;
+  }
+
+  if (state.autoSaveTimer) clearTimeout(state.autoSaveTimer);
+  state.autoSaveTimer = setTimeout(function _waitUntilIdleToSaveV353() {
+    if (state.isImeComposing || (Date.now() - (state.lastEditorKeyActivityAt || 0)) < 2000) {
+      state.autoSaveTimer = setTimeout(_waitUntilIdleToSaveV353, 1000);
+      return;
+    }
+    state.autoSaveTimer = null;
+    _v353Idle(() => {
+      if (state.isImeComposing || (Date.now() - (state.lastEditorKeyActivityAt || 0)) < 1500) {
+        state.autoSaveTimer = setTimeout(_waitUntilIdleToSaveV353, 1000);
+        return;
+      }
+      saveCurrentNote();
+    }, 1000);
+  }, 2200);
+};
+
+// 5. 強化 saveCurrentNote：加入內容指紋去重，未實質變更時不發起多餘 Google Drive 上傳
+const _origSaveCurrentNoteV353 = saveCurrentNote;
+saveCurrentNote = async function() {
+  if (state.isImeComposing) {
+    triggerAutoSaveDebounce();
+    return;
+  }
+  flushLocalDraftImmediatelyV353();
+
+  if (state.autoSaveTimer) {
+    clearTimeout(state.autoSaveTimer);
+    state.autoSaveTimer = null;
+  }
+  if (autoSaveMaxTimer) {
+    clearTimeout(autoSaveMaxTimer);
+    autoSaveMaxTimer = null;
+  }
+
+  const seqAtSnapshot = state.editorMutationSeq;
+  const snap = captureCurrentNoteAtomicSnapshot();
+  if (state.editorMutationSeq === seqAtSnapshot) {
+    state.isDirty = false;
+  }
+  if (snap) {
+    const fpKey = snap.noteId || snap.key;
+    const fp = computeFastUploadFingerprintV353(snap);
+    if (fpKey && !isLocalOrTempNoteId(fpKey) && _v353LastUploadedFingerprintMap.get(fpKey) === fp) {
+      // 內容與中繼資料與上次成功上傳完全一致，直接略過重複網路請求
+      setAutosaveStatusFastV353('synced', '<span class="text-emerald-500 font-medium">✅ 已與雲端同步</span>');
+      return;
+    }
+    snap._mutationSeq = seqAtSnapshot;
+    pendingCloudSaveMap.set(snap.key, snap);
+  }
+  if (DOM.statAutosave) delete DOM.statAutosave.dataset.v353StatusKey;
+  await processCloudSaveQueue();
+};
+
+// 6. 強化 commitActiveEditorStateImmediately：切筆記／切視圖／關閉前先 0ms 落盤本機草稿
+const _origCommitActiveEditorV353 = commitActiveEditorStateImmediately;
+commitActiveEditorStateImmediately = function() {
+  flushLocalDraftImmediatelyV353();
+  return _origCommitActiveEditorV353();
+};
+
+// 7. 強化 saveWorkspaceConfigToDrive：1500ms 尾端防抖合併高頻待辦／案件／分類變更，減少 Drive API 請求阻塞
+const _origSaveWorkspaceConfigToDriveV353 = saveWorkspaceConfigToDrive;
+saveWorkspaceConfigToDrive = function(immediate = false) {
+  if (!state.accessToken || !state.folderId) return Promise.resolve();
+  if (immediate === true) {
+    if (_v353WsConfigDebounceTimer) {
+      clearTimeout(_v353WsConfigDebounceTimer);
+      _v353WsConfigDebounceTimer = null;
+    }
+    return _origSaveWorkspaceConfigToDriveV353();
+  }
+  if (_v353WsConfigDebounceTimer) clearTimeout(_v353WsConfigDebounceTimer);
+  return new Promise((resolve) => {
+    _v353WsConfigDebounceTimer = setTimeout(() => {
+      _v353WsConfigDebounceTimer = null;
+      _v353Idle(() => {
+        Promise.resolve(_origSaveWorkspaceConfigToDriveV353()).then(resolve).catch(() => resolve());
+      }, 1500);
+    }, 1500);
+  });
+};
+
+// 8. 頁面隱藏／關閉／失焦前保證所有防抖佇列立即落盤，零遺失
+if (!window._v353UnloadFlushBound) {
+  window._v353UnloadFlushBound = true;
+  const _flushAllBeforeLeaveV353 = () => {
+    flushLocalDraftImmediatelyV353();
+    flushSwrCacheSnapshotImmediatelyV353();
+    if (_v353WsConfigDebounceTimer) {
+      clearTimeout(_v353WsConfigDebounceTimer);
+      _v353WsConfigDebounceTimer = null;
+      try { _origSaveWorkspaceConfigToDriveV353(); } catch (e) {}
+    }
+  };
+  window.addEventListener('pagehide', _flushAllBeforeLeaveV353);
+  window.addEventListener('beforeunload', _flushAllBeforeLeaveV353);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') _flushAllBeforeLeaveV353();
+  });
+  // v3.5.6 強化：網路恢復連線時，自動補傳先前因離線或暫時失敗留存的雲端佇列快照
+  window.addEventListener('online', () => {
+    try {
+      const failedMap = window._lviFailedCloudSaveMapV356;
+      if (failedMap && failedMap.size > 0 && state.accessToken) {
+        const count = failedMap.size;
+        failedMap.forEach((snap, k) => {
+          if (!pendingCloudSaveMap.has(k)) {
+            pendingCloudSaveMap.set(k, snap);
+          }
+        });
+        failedMap.clear();
+        if (typeof showToast === 'function') {
+          showToast(`🌐 網路已恢復，正在自動補傳 ${count} 篇待同步筆記...`, 2500);
+        }
+        processCloudSaveQueue();
+      }
+    } catch (e) {}
+  });
+}
+
+
+
+// ============================================================================
+// 🛡️ LVI_Note v3.5.4 跨筆記媒體安全回寫與隔離引擎 (Cross-Note Contamination Shield)
+// 1. 當筆記 A 上傳圖片／檔案期間使用者已切換至筆記 B，絕不寫入筆記 B 的 DOM.editor
+// 2. 直接於背景將完成上傳的永久媒體卡片寫回筆記 A 的記憶體快取、本機草稿與背景雲端佇列
+// ============================================================================
+
+function cancelPendingLocalDraftTimerV354() {
+  if (typeof _v353LocalDraftTimer !== 'undefined' && _v353LocalDraftTimer) {
+    clearTimeout(_v353LocalDraftTimer);
+    _v353LocalDraftTimer = null;
+  }
+}
+
+function routeCompletedMediaToOriginNoteV354(originNoteKey, originNoteRef, placeholderId, cardHtml, fileName) {
+  try {
+    const targetNote = (state.notes || []).find(n =>
+      (originNoteKey && (n.id === originNoteKey || n._tempId === originNoteKey)) ||
+      (originNoteRef && n === originNoteRef)
+    ) || originNoteRef;
+
+    if (!targetNote) {
+      console.warn('⚠️ [跨筆記隔離] 找不到原筆記索引，略過背景媒體寫回:', originNoteKey);
+      return false;
+    }
+
+    const effectiveKey = targetNote.id || targetNote._tempId || originNoteKey;
+    const existingDraft = typeof getLocalDraft === 'function' ? getLocalDraft(effectiveKey) : null;
+    let baseHtml = (existingDraft && existingDraft.html && !isSkeletonOrCorruptedContent(existingDraft.html))
+      ? existingDraft.html
+      : (targetNote._cachedHtml || (targetNote._cachedBody ? (window.marked ? window.marked.parse(targetNote._cachedBody) : targetNote._cachedBody) : '<p><br></p>'));
+
+    // 嘗試替換原筆記內的暫存佔位卡片；若切換時已被清除則安全附加於原筆記結尾
+    let updatedHtml = baseHtml;
+    try {
+      const wrap = document.createElement('div');
+      wrap.innerHTML = baseHtml;
+      const ph = placeholderId ? wrap.querySelector(`#${CSS.escape(placeholderId)}`) : null;
+      if (ph) {
+        ph.outerHTML = cardHtml;
+      } else {
+        const tail = document.createElement('div');
+        tail.innerHTML = cardHtml;
+        while (tail.firstChild) wrap.appendChild(tail.firstChild);
+        const spacer = document.createElement('p');
+        spacer.innerHTML = '<br>';
+        wrap.appendChild(spacer);
+      }
+      updatedHtml = wrap.innerHTML;
+    } catch (domErr) {
+      updatedHtml = baseHtml + '\n' + cardHtml + '<p><br></p>';
+    }
+
+    const markdownBody = convertHtmlToMarkdown(updatedHtml);
+    const meta = JSON.parse(JSON.stringify(targetNote.meta || targetNote._cachedMeta || {}));
+    const rawTitle = (targetNote.name || '未命名筆記').replace(/\.md$/i, '');
+    const fullFileName = rawTitle.toLowerCase().endsWith('.md') ? rawTitle : `${rawTitle}.md`;
+    const fullContent = buildFrontmatterString(meta) + markdownBody;
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+
+    targetNote._cachedHtml = updatedHtml;
+    targetNote._cachedBody = markdownBody;
+    targetNote._cachedMeta = meta;
+    targetNote.modifiedTime = nowIso;
+    targetNote._localUpdatedAt = nowMs;
+
+    // 更新原筆記之本機草稿
+    try {
+      const draftObj = {
+        noteId: effectiveKey,
+        title: rawTitle,
+        html: updatedHtml,
+        meta,
+        updatedAt: nowMs,
+        synced: false
+      };
+      localStorage.setItem('lvi_draft_' + effectiveKey, JSON.stringify(draftObj));
+    } catch (lsErr) {}
+
+    // 排入背景雲端同步佇列（只針對原筆記 A，完全不動筆記 B）
+    const bgSnap = {
+      key: effectiveKey,
+      noteRef: targetNote,
+      noteId: targetNote.id || null,
+      tempId: targetNote._tempId || null,
+      parentId: targetNote.parentId || null,
+      rawTitle,
+      fileName: fullFileName,
+      meta,
+      html: updatedHtml,
+      markdownBody,
+      fullContent,
+      updatedAt: nowMs,
+      updatedIso: nowIso,
+      baseCloudModifiedTime: targetNote._baseCloudModifiedTime || targetNote.modifiedTime || null,
+      baseContentHash: targetNote._baseContentHash || null
+    };
+    pendingCloudSaveMap.set(bgSnap.key, bgSnap);
+    saveSwrCacheSnapshot();
+    processCloudSaveQueue();
+    return true;
+  } catch (err) {
+    console.error('routeCompletedMediaToOriginNoteV354 error:', err);
+    return false;
+  }
 }

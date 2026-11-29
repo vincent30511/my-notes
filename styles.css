@@ -8890,231 +8890,768 @@ body,
   gap: 4px;
   flex-shrink: 0;
 }
-.dark .lvi-docs-dropzone {
-  background: rgba(15, 23, 42, 0.72);
-  border-color: rgba(56, 189, 248, 0.5);
-  color: #e2e8f0;
+/* ============================================================================
+   📚 LVI_Note v3.5.6 文件與手冊管理介面（極簡扁平化三層設計）
+   ============================================================================ */
+.lvi-docs-shell {
+  width: 100%;
+  max-width: 1040px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
-.dark .lvi-docs-dropzone .text-slate-800 {
-  color: #f1f5f9;
+
+.lvi-docs-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  padding: 2px 2px 6px;
 }
-.dark .lvi-docs-dropzone .text-slate-500 {
+
+.lvi-docs-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.lvi-docs-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.lvi-docs-title {
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: #0f172a;
+  margin: 0;
+  line-height: 1.25;
+}
+.dark .lvi-docs-title {
+  color: #f8fafc;
+}
+
+.lvi-docs-sync-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #047857;
+  background: rgba(16, 185, 129, 0.1);
+}
+.dark .lvi-docs-sync-tag {
+  color: #6ee7b7;
+  background: rgba(16, 185, 129, 0.16);
+}
+
+.lvi-docs-sync-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #10b981;
+}
+
+.lvi-docs-subtitle {
+  font-size: 12px;
+  color: #64748b;
+}
+.dark .lvi-docs-subtitle {
   color: #94a3b8;
 }
-.dark .lvi-docs-toggle-label {
+
+.lvi-docs-topbar-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.lvi-docs-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 13px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #ffffff;
+  background: #0284c7;
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.1s ease;
+}
+.lvi-docs-btn-primary:hover {
+  background: #0369a1;
+}
+
+.lvi-docs-btn-ghost {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 9px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #475569;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.lvi-docs-btn-ghost:hover {
+  background: #f8fafc;
+  border-color: #cbd5e1;
+  color: #0f172a;
+}
+.dark .lvi-docs-btn-ghost {
+  background: #1e293b;
+  border-color: #334155;
+  color: #cbd5e1;
+}
+.dark .lvi-docs-btn-ghost:hover {
+  background: #273449;
+  color: #f8fafc;
+}
+
+/* 搜尋與篩選單列工具條 */
+.lvi-docs-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+}
+.dark .lvi-docs-toolbar {
+  background: #181c22;
+  border-color: #2d333d;
+}
+
+.lvi-docs-search-box {
+  position: relative;
+  flex: 1 1 220px;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.lvi-docs-search-ico {
+  position: absolute;
+  left: 10px;
+  color: #94a3b8;
+  pointer-events: none;
+}
+
+.lvi-docs-search-input {
+  width: 100%;
+  height: 34px;
+  padding: 0 28px 0 30px;
+  border-radius: 8px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  color: #0f172a;
+  font-size: 12.5px;
+  outline: none;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.lvi-docs-search-input:focus {
+  background: #ffffff;
+  border-color: #0284c7;
+}
+.dark .lvi-docs-search-input {
+  background: #111418;
+  border-color: #2d333d;
+  color: #f1f5f9;
+}
+.dark .lvi-docs-search-input:focus {
+  border-color: #38bdf8;
+}
+
+.lvi-docs-search-clear {
+  position: absolute;
+  right: 8px;
+  font-size: 12px;
+  color: #94a3b8;
+  cursor: pointer;
+  background: none;
+  border: none;
+  padding: 2px 4px;
+}
+
+.lvi-docs-filter-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.lvi-docs-select {
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  color: #334155;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  outline: none;
+}
+.dark .lvi-docs-select {
+  background: #111418;
+  border-color: #2d333d;
   color: #e2e8f0;
 }
 
+.lvi-docs-toggle-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 34px;
+  padding: 0 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #475569;
+  cursor: pointer;
+  white-space: nowrap;
+  user-select: none;
+}
+.dark .lvi-docs-toggle-label {
+  color: #cbd5e1;
+}
+
+.lvi-docs-reset-btn {
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: #64748b;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.lvi-docs-reset-btn:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+.dark .lvi-docs-reset-btn {
+  color: #94a3b8;
+}
+.dark .lvi-docs-reset-btn:hover {
+  background: #27303f;
+  color: #f8fafc;
+}
+
+/* 極簡單行拖曳上傳條 */
 .lvi-docs-dropzone {
-  border: 2px dashed rgba(14, 165, 233, 0.45);
-  border-radius: 14px;
-  padding: 14px 16px;
-  margin-bottom: 12px;
-  background: rgba(14, 165, 233, 0.06);
+  border: 1px dashed #cbd5e1;
+  border-radius: 10px;
+  padding: 9px 14px;
+  background: rgba(248, 250, 252, 0.85);
   cursor: pointer;
   transition: border-color 0.15s ease, background 0.15s ease;
 }
 .lvi-docs-dropzone:hover,
 .lvi-docs-dropzone.drag-over {
   border-color: #0284c7;
-  background: rgba(14, 165, 233, 0.14);
+  background: rgba(14, 165, 233, 0.06);
 }
+.dark .lvi-docs-dropzone {
+  background: rgba(24, 28, 34, 0.7);
+  border-color: #334155;
+}
+.dark .lvi-docs-dropzone:hover,
+.dark .lvi-docs-dropzone.drag-over {
+  border-color: #38bdf8;
+  background: rgba(56, 189, 248, 0.08);
+}
+
 .lvi-docs-dropzone-inner {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
 }
-.lvi-docs-toggle-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+
+.lvi-docs-dropzone-text {
   font-size: 12px;
-  font-weight: 600;
-  color: inherit;
-  padding: 0 8px;
-  cursor: pointer;
-  white-space: nowrap;
+  color: #64748b;
+  line-height: 1.4;
 }
+.dark .lvi-docs-dropzone-text {
+  color: #94a3b8;
+}
+
+.lvi-docs-empty-state {
+  text-align: center;
+  padding: 44px 16px;
+  border-radius: 14px;
+  border: 1px dashed #cbd5e1;
+  background: #ffffff;
+}
+.dark .lvi-docs-empty-state {
+  background: #181c22;
+  border-color: #334155;
+}
+
+/* 三層文件樹（去除巢狀卡片，改以留白與細線分層） */
 .lvi-docs-explorer {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
 }
+
 .lvi-doc-machine-card {
-  border: 1px solid rgba(148, 163, 184, 0.35);
-  border-radius: 14px;
-  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  background: #ffffff;
   overflow: hidden;
-  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
 }
 .dark .lvi-doc-machine-card {
-  background: rgba(30, 41, 59, 0.85);
-  border-color: rgba(71, 85, 105, 0.55);
+  background: #181c22;
+  border-color: #2d333d;
 }
+.lvi-doc-machine-card.is-empty {
+  background: rgba(255, 255, 255, 0.65);
+  border-color: #edf2f7;
+}
+.dark .lvi-doc-machine-card.is-empty {
+  background: rgba(24, 28, 34, 0.45);
+  border-color: #252a33;
+}
+
 .lvi-doc-machine-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 12px 14px;
+  padding: 10px 14px;
   cursor: pointer;
-  background: rgba(14, 165, 233, 0.07);
-  border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+  background: transparent;
+  transition: background 0.15s ease;
 }
+.lvi-doc-machine-header:hover {
+  background: #f8fafc;
+}
+.dark .lvi-doc-machine-header:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+.lvi-doc-machine-header.is-empty-row {
+  cursor: default;
+  padding: 8px 14px;
+}
+
+.lvi-doc-machine-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.lvi-doc-chevron {
+  font-size: 11px;
+  color: #94a3b8;
+  width: 12px;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.lvi-doc-machine-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #cbd5e1;
+  margin: 0 3px;
+  flex-shrink: 0;
+}
+.dark .lvi-doc-machine-dot {
+  background: #475569;
+}
+
+.lvi-doc-machine-name {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #0f172a;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dark .lvi-doc-machine-name {
+  color: #f1f5f9;
+}
+
+.lvi-doc-machine-meta {
+  font-size: 11.5px;
+  color: #94a3b8;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.lvi-doc-subtle-btn {
+  padding: 4px 9px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #64748b;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.lvi-doc-subtle-btn:hover {
+  background: #f1f5f9;
+  color: #0284c7;
+  border-color: #e2e8f0;
+}
+.dark .lvi-doc-subtle-btn {
+  color: #94a3b8;
+}
+.dark .lvi-doc-subtle-btn:hover {
+  background: #27303f;
+  color: #38bdf8;
+  border-color: #334155;
+}
+
 .lvi-doc-machine-body {
-  padding: 12px 14px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
 }
+
+/* 第二層：文件種類區塊（僅用細線分隔，無內層大框） */
 .lvi-doc-type-folder {
-  border: 1px solid rgba(148, 163, 184, 0.3);
-  border-radius: 12px;
-  padding: 10px 12px;
-  background: rgba(248, 250, 252, 0.8);
+  border-top: 1px solid #f1f5f9;
+  padding: 11px 16px 12px;
 }
 .dark .lvi-doc-type-folder {
-  background: rgba(15, 23, 42, 0.55);
-  border-color: rgba(71, 85, 105, 0.5);
+  border-top-color: #252b35;
 }
+
 .lvi-doc-type-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
   gap: 8px;
-  margin-bottom: 8px;
+  margin-bottom: 6px;
 }
+
+.lvi-doc-type-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #0369a1;
+  background: #f0f9ff;
+}
+.dark .lvi-doc-type-pill {
+  color: #7dd3fc;
+  background: rgba(14, 165, 233, 0.14);
+}
+
+.lvi-doc-type-count {
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+/* 第三層：最新文件扁平列 */
 .lvi-doc-latest-card {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  border: 1px solid rgba(16, 185, 129, 0.45);
-  background: rgba(16, 185, 129, 0.08);
+  gap: 12px;
+  padding: 6px 8px;
+  margin: 0 -8px;
+  border-radius: 8px;
+  transition: background 0.15s ease;
 }
+.lvi-doc-latest-card:hover {
+  background: #f8fafc;
+}
+.dark .lvi-doc-latest-card:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.lvi-doc-file-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.lvi-doc-latest-title-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
 .lvi-doc-latest-badge {
   display: inline-flex;
   align-items: center;
-  padding: 2px 7px;
-  border-radius: 999px;
+  padding: 1px 6px;
+  border-radius: 5px;
   font-size: 10px;
-  font-weight: 800;
-  background: #059669;
-  color: #fff;
-  letter-spacing: 0.03em;
+  font-weight: 700;
+  background: rgba(16, 185, 129, 0.14);
+  color: #047857;
+  flex-shrink: 0;
 }
+.dark .lvi-doc-latest-badge {
+  background: rgba(16, 185, 129, 0.2);
+  color: #6ee7b7;
+}
+
+.lvi-doc-filename {
+  font-size: 13px;
+  font-weight: 600;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+
+.lvi-doc-file-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 3px;
+  font-size: 11.5px;
+  color: #64748b;
+}
+.dark .lvi-doc-file-meta {
+  color: #94a3b8;
+}
+
+.lvi-doc-note-chip {
+  color: #475569;
+}
+.dark .lvi-doc-note-chip {
+  color: #cbd5e1;
+}
+
+/* 歷史版本收合區（僅有舊版時出現，低干擾設計） */
 .lvi-doc-history-details {
-  margin-top: 8px;
-  border-radius: 10px;
-  border: 1px dashed rgba(148, 163, 184, 0.5);
-  background: rgba(148, 163, 184, 0.07);
-  padding: 6px 10px;
+  margin-top: 6px;
+  padding-left: 2px;
 }
 .lvi-doc-history-details summary {
   cursor: pointer;
-  font-size: 12px;
-  font-weight: 700;
+  font-size: 11.5px;
+  font-weight: 600;
   color: #64748b;
-  padding: 4px 0;
+  padding: 4px 6px;
+  margin-left: -6px;
+  border-radius: 6px;
   list-style: none;
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  user-select: none;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.lvi-doc-history-details summary::-webkit-details-marker {
+  display: none;
+}
+.lvi-doc-history-details summary:hover {
+  background: #f1f5f9;
+  color: #334155;
 }
 .dark .lvi-doc-history-details summary {
-  color: #cbd5e1;
+  color: #94a3b8;
 }
+.dark .lvi-doc-history-details summary:hover {
+  background: #232a35;
+  color: #e2e8f0;
+}
+.lvi-doc-history-details[open] .lvi-doc-history-caret {
+  transform: rotate(90deg);
+}
+.lvi-doc-history-caret {
+  display: inline-block;
+  font-size: 10px;
+  transition: transform 0.15s ease;
+}
+
+.lvi-doc-history-list {
+  margin-top: 4px;
+  margin-left: 6px;
+  padding-left: 12px;
+  border-left: 2px solid #e2e8f0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.dark .lvi-doc-history-list {
+  border-left-color: #2d3440;
+}
+
 .lvi-doc-history-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 7px 6px;
-  border-top: 1px solid rgba(148, 163, 184, 0.2);
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 7px;
   font-size: 12px;
+  transition: background 0.15s ease;
 }
-.lvi-doc-filename {
-  font-weight: 700;
-  word-break: break-word;
-  overflow-wrap: anywhere;
+.lvi-doc-history-row:hover {
+  background: #f8fafc;
 }
+.dark .lvi-doc-history-row:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+
 .lvi-doc-actions {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
+  gap: 4px;
+  flex-shrink: 0;
 }
+
 .lvi-doc-action-btn {
   padding: 4px 9px;
   border-radius: 7px;
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 600;
-  border: 1px solid rgba(148, 163, 184, 0.4);
-  background: rgba(255, 255, 255, 0.85);
-  color: #334155;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #475569;
   cursor: pointer;
+  white-space: nowrap;
   touch-action: manipulation;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+.lvi-doc-action-btn.primary {
+  border-color: #bae6fd;
+  background: #f0f9ff;
+  color: #0369a1;
+}
+.lvi-doc-action-btn.primary:hover {
+  background: #0284c7;
+  border-color: #0284c7;
+  color: #ffffff;
 }
 .dark .lvi-doc-action-btn {
-  background: rgba(30, 41, 59, 0.9);
-  color: #e2e8f0;
-  border-color: rgba(100, 116, 139, 0.55);
+  background: #1e242d;
+  color: #cbd5e1;
+  border-color: #334155;
+}
+.dark .lvi-doc-action-btn.primary {
+  background: rgba(14, 165, 233, 0.16);
+  border-color: rgba(56, 189, 248, 0.35);
+  color: #7dd3fc;
+}
+.dark .lvi-doc-action-btn.primary:hover {
+  background: #0284c7;
+  border-color: #0284c7;
+  color: #ffffff;
 }
 .lvi-doc-action-btn:hover {
-  border-color: #0284c7;
-  color: #0284c7;
+  border-color: #94a3b8;
+  color: #0f172a;
+}
+.dark .lvi-doc-action-btn:hover {
+  border-color: #64748b;
+  color: #f8fafc;
 }
 .lvi-doc-action-btn.danger:hover {
-  border-color: #ef4444;
-  color: #ef4444;
+  border-color: #fca5a5;
+  background: #fef2f2;
+  color: #dc2626;
 }
+.dark .lvi-doc-action-btn.danger:hover {
+  border-color: rgba(248, 113, 113, 0.45);
+  background: rgba(220, 38, 38, 0.15);
+  color: #f87171;
+}
+
 .lvi-doc-confirm-card {
-  border: 1px solid rgba(148, 163, 184, 0.35);
+  border: 1px solid #e2e8f0;
   border-radius: 12px;
   padding: 12px;
-  background: rgba(248, 250, 252, 0.85);
+  background: #f8fafc;
 }
 .dark .lvi-doc-confirm-card {
-  background: rgba(30, 41, 59, 0.7);
-  border-color: rgba(71, 85, 105, 0.6);
+  background: rgba(30, 41, 59, 0.55);
+  border-color: #334155;
 }
+
 .lvi-doc-path-preview {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  padding: 8px 10px;
+  padding: 7px 10px;
   border-radius: 8px;
-  background: rgba(14, 165, 233, 0.1);
-  border: 1px solid rgba(14, 165, 233, 0.3);
+  background: rgba(14, 165, 233, 0.08);
+  border: 1px solid rgba(14, 165, 233, 0.22);
   font-size: 12px;
-  font-weight: 700;
+  font-weight: 600;
   margin-bottom: 10px;
   word-break: break-word;
   overflow-wrap: anywhere;
 }
+
+@media (max-width: 640px) {
+  .lvi-docs-topbar {
+    align-items: flex-start;
+  }
+  .lvi-docs-topbar-actions {
+    width: 100%;
+  }
+  .lvi-docs-btn-primary {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+  .lvi-docs-filter-controls {
+    width: 100%;
+  }
+  .lvi-docs-select {
+    flex: 1 1 calc(50% - 4px);
+    min-width: 0;
+  }
+  .lvi-doc-latest-card,
+  .lvi-doc-history-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+  .lvi-doc-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+}
+
 @media (max-width: 480px) {
   #sidebar-docs-btn,
   .lvi-doc-action-btn,
   #view-docs-container button {
-    min-height: 36px;
+    min-height: 34px;
     touch-action: manipulation;
-  }
-  .lvi-docs-dropzone-inner {
-    flex-direction: column;
-    align-items: flex-start;
   }
   .lvi-doc-confirm-grid {
     grid-template-columns: 1fr !important;
   }
   #view-docs-container input,
   #view-docs-container select {
-    font-size: 16px;
+    font-size: 14px;
     max-width: 100%;
     box-sizing: border-box;
   }
