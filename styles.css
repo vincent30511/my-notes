@@ -8609,9 +8609,9 @@ img[alt="LVI_Note Logo"] {
   height: 28px !important;
   max-width: 28px !important;
   max-height: 28px !important;
-  border-radius: 7px !important;
-  object-fit: cover !important;
-  background: #141414 !important;
+  border-radius: 22% !important;
+  object-fit: contain !important;
+  background: transparent !important;
   flex-shrink: 0 !important;
 }
 /* ==================== v3.2.3 手機端窄螢幕內嵌子面板與批次 PDF 按鈕優化 ==================== */
