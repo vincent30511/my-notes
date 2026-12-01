@@ -9658,3 +9658,922 @@ body,
     box-sizing: border-box;
   }
 }
+
+
+/* ============================================================================
+   ✨ VIN NOTE v3.6.0 — Obsidian Atelier 深邃曜石美學系統與完整轉場動畫引擎
+   色彩基因直取自 VIN NOTE 品牌 Logo：
+   - 基底：深邃礦石黑 (#0b0e0d / #101412 / #151a17 / #1c231f)
+   - 主色：森韻松綠 (#3f845e / #59b381) — 源自 Logo N 絲帶
+   - 點綴：香檳霧金 (#d4a373 / #e6bc91) — 源自 Logo 鋼筆尖
+   ============================================================================ */
+
+:root {
+  --vin-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --vin-ease-spring: cubic-bezier(0.16, 1, 0.3, 1);
+  --vin-sage: #3b7a57;
+  --vin-sage-bright: #4d9a6d;
+  --vin-gold: #c6915c;
+  --vin-gold-bright: #e3b98c;
+}
+
+html.dark {
+  --vin-bg-base: #0b0e0d;
+  --vin-bg-rail: #101412;
+  --vin-bg-surface: #151a17;
+  --vin-bg-elevated: #1b221e;
+  --vin-bg-hover: #222b26;
+  --vin-bg-glass: rgba(16, 20, 18, 0.84);
+
+  --vin-border-subtle: rgba(235, 242, 237, 0.065);
+  --vin-border-default: rgba(235, 242, 237, 0.11);
+  --vin-border-strong: rgba(235, 242, 237, 0.18);
+  --vin-inner-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.045);
+
+  --vin-text-primary: #eef2ee;
+  --vin-text-secondary: #a2afa7;
+  --vin-text-muted: #6e7b73;
+
+  --vin-sage: #3f845e;
+  --vin-sage-bright: #63be8c;
+  --vin-sage-soft: rgba(63, 132, 94, 0.16);
+  --vin-sage-border: rgba(99, 190, 140, 0.34);
+
+  --vin-gold: #d4a373;
+  --vin-gold-bright: #e8c39b;
+  --vin-gold-soft: rgba(212, 163, 115, 0.13);
+  --vin-gold-border: rgba(212, 163, 115, 0.32);
+
+  --vin-shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.32);
+  --vin-shadow-md: 0 12px 32px -12px rgba(0, 0, 0, 0.6);
+  --vin-shadow-lg: 0 24px 64px -16px rgba(0, 0, 0, 0.78);
+  color-scheme: dark;
+}
+
+/* ==================== 1. 轉場與微互動關鍵幀動畫 ==================== */
+@keyframes vinViewEnter {
+  0% {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes vinNoteReveal {
+  0% {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes vinModalBackdropIn {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes vinModalPanelIn {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.965);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes vinMenuPopIn {
+  0% {
+    opacity: 0;
+    transform: translateY(-5px) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes vinCardSlideIn {
+  0% {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes vinSyncPulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(99, 190, 140, 0.45);
+  }
+  50% {
+    box-shadow: 0 0 0 5px rgba(99, 190, 140, 0);
+  }
+}
+
+/* 視圖切換流暢淡入滑動（套用至所有主視圖） */
+.view-transition-active {
+  animation: vinViewEnter 260ms var(--vin-ease-out) both !important;
+  will-change: transform, opacity;
+}
+
+.note-open-animate {
+  animation: vinNoteReveal 220ms var(--vin-ease-out) both !important;
+}
+
+/* 彈窗與下拉選單彈性進場 */
+.lvi-modal:not(.hidden) {
+  animation: vinModalBackdropIn 180ms ease-out both;
+}
+.lvi-modal:not(.hidden) > div {
+  animation: vinModalPanelIn 240ms var(--vin-ease-spring) both;
+}
+
+#template-menu:not(.hidden),
+#export-menu:not(.hidden) {
+  transform-origin: top right;
+  animation: vinMenuPopIn 180ms var(--vin-ease-spring) both;
+}
+
+/* 視圖分頁列跟隨滑塊（Sliding Pill） */
+#view-mode-bar > div:first-child {
+  position: relative;
+}
+
+#vin-tab-sliding-pill {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 0;
+  border-radius: 9px;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0;
+  transition:
+    transform 280ms var(--vin-ease-out),
+    width 280ms var(--vin-ease-out),
+    opacity 180ms ease;
+  background: rgba(59, 122, 87, 0.11);
+  border: 1px solid rgba(59, 122, 87, 0.22);
+}
+html.dark #vin-tab-sliding-pill {
+  background: linear-gradient(180deg, rgba(63, 132, 94, 0.22) 0%, rgba(63, 132, 94, 0.12) 100%);
+  border: 1px solid var(--vin-sage-border);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 2px 10px rgba(0, 0, 0, 0.28);
+}
+#vin-tab-sliding-pill::after {
+  content: '';
+  position: absolute;
+  left: 22%;
+  right: 22%;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent, var(--vin-gold-bright), transparent);
+  opacity: 0.9;
+}
+
+#view-mode-bar .view-tab-btn {
+  position: relative;
+  z-index: 1;
+  transition: color 180ms var(--vin-ease-out), transform 140ms var(--vin-ease-out), background-color 180ms ease !important;
+}
+#view-mode-bar .view-tab-btn:active {
+  transform: scale(0.96);
+}
+
+/* ==================== 2. 深色基底與捲動條質感 ==================== */
+html.dark,
+html.dark body {
+  background-color: var(--vin-bg-base) !important;
+  color: var(--vin-text-primary) !important;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+html.dark ::selection {
+  background: rgba(63, 132, 94, 0.36);
+  color: #f4f8f5;
+}
+
+html.dark ::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+html.dark ::-webkit-scrollbar-track {
+  background: transparent;
+}
+html.dark ::-webkit-scrollbar-thumb {
+  background: rgba(162, 175, 167, 0.18);
+  border-radius: 999px;
+}
+html.dark ::-webkit-scrollbar-thumb:hover {
+  background: rgba(212, 163, 115, 0.38);
+}
+
+/* ==================== 3. 頂部導覽列（曜石毛玻璃） ==================== */
+html.dark header {
+  background: var(--vin-bg-glass) !important;
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border-bottom: 1px solid var(--vin-border-subtle) !important;
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.4);
+}
+
+html.dark #header-version-badge,
+html.dark #sidebar .app-version-badge {
+  background: var(--vin-gold-soft) !important;
+  color: var(--vin-gold-bright) !important;
+  border: 1px solid var(--vin-gold-border) !important;
+  letter-spacing: 0.03em;
+}
+
+html.dark #header-folder-name {
+  color: var(--vin-text-muted) !important;
+}
+html.dark #header-note-title {
+  color: var(--vin-text-primary) !important;
+}
+
+html.dark #sync-status {
+  background: var(--vin-bg-surface) !important;
+  border: 1px solid var(--vin-border-subtle) !important;
+  color: var(--vin-text-secondary) !important;
+}
+
+html.dark header .bg-gray-100,
+html.dark header .dark\:bg-notion-darker {
+  background: var(--vin-bg-surface) !important;
+  border-color: var(--vin-border-subtle) !important;
+}
+
+html.dark header button:not(#login-btn) {
+  transition: background-color 160ms ease, color 160ms ease, transform 130ms var(--vin-ease-out);
+}
+html.dark header button:not(#login-btn):hover {
+  background: var(--vin-bg-hover) !important;
+  color: var(--vin-text-primary) !important;
+}
+html.dark header button:active {
+  transform: scale(0.95);
+}
+
+/* 全站主操作按鈕統一升級為「森韻松綠＋微金光澤」 */
+html.dark #login-btn,
+html.dark #view-quick-add-btn,
+html.dark .lvi-docs-btn-primary,
+html.dark .lvi-todo-btn-primary,
+html.dark #doc-confirm-submit-btn,
+html.dark #doc-type-add-btn {
+  background: linear-gradient(135deg, #3c7f5a 0%, #2d6346 100%) !important;
+  color: #f3f8f5 !important;
+  border: 1px solid rgba(99, 190, 140, 0.35) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 4px 14px rgba(24, 65, 44, 0.45) !important;
+  transition: transform 150ms var(--vin-ease-out), box-shadow 180ms ease, filter 180ms ease !important;
+}
+html.dark #login-btn:hover,
+html.dark #view-quick-add-btn:hover,
+html.dark .lvi-docs-btn-primary:hover,
+html.dark .lvi-todo-btn-primary:hover,
+html.dark #doc-confirm-submit-btn:hover,
+html.dark #doc-type-add-btn:hover {
+  filter: brightness(1.1);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2), 0 6px 20px rgba(45, 99, 70, 0.55) !important;
+  transform: translateY(-1px);
+}
+html.dark #login-btn:active,
+html.dark #view-quick-add-btn:active,
+html.dark .lvi-docs-btn-primary:active,
+html.dark .lvi-todo-btn-primary:active {
+  transform: translateY(0) scale(0.97);
+}
+
+/* 頂部下拉選單 */
+html.dark #template-menu,
+html.dark #export-menu {
+  background: var(--vin-bg-elevated) !important;
+  border: 1px solid var(--vin-border-default) !important;
+  box-shadow: var(--vin-shadow-lg) !important;
+  backdrop-filter: blur(18px);
+}
+html.dark #template-menu button:hover,
+html.dark #export-menu button:hover {
+  background: var(--vin-bg-hover) !important;
+}
+
+/* ==================== 4. 左側側邊欄（沉靜曜石導覽軌） ==================== */
+html.dark #sidebar {
+  background: var(--vin-bg-rail) !important;
+  border-right: 1px solid var(--vin-border-subtle) !important;
+}
+
+html.dark #sidebar > div {
+  border-color: var(--vin-border-subtle) !important;
+}
+
+/* 側邊欄 2×2 快捷入口卡片：告別刺眼彩虹粉彩，改採統一深曜石霧面卡＋微光語意點綴 */
+html.dark #sidebar-tasks-btn,
+html.dark #sidebar-cases-btn,
+html.dark #sidebar-docs-btn,
+html.dark #sidebar-quick-note-btn {
+  background: var(--vin-bg-surface) !important;
+  background-image: none !important;
+  border: 1px solid var(--vin-border-subtle) !important;
+  color: var(--vin-text-primary) !important;
+  box-shadow: var(--vin-inner-highlight) !important;
+  border-radius: 10px !important;
+  transition: transform 160ms var(--vin-ease-out), background-color 180ms ease, border-color 180ms ease, box-shadow 180ms ease !important;
+}
+html.dark #sidebar-tasks-btn:hover,
+html.dark #sidebar-cases-btn:hover,
+html.dark #sidebar-docs-btn:hover,
+html.dark #sidebar-quick-note-btn:hover {
+  background: var(--vin-bg-elevated) !important;
+  border-color: var(--vin-sage-border) !important;
+  transform: translateY(-1px);
+  box-shadow: var(--vin-shadow-sm) !important;
+}
+html.dark #sidebar-tasks-btn:active,
+html.dark #sidebar-cases-btn:active,
+html.dark #sidebar-docs-btn:active,
+html.dark #sidebar-quick-note-btn:active {
+  transform: scale(0.96);
+}
+
+html.dark #sidebar-tasks-count,
+html.dark #sidebar-cases-count,
+html.dark #sidebar-docs-count,
+html.dark #sidebar-uncat-count {
+  background: rgba(235, 242, 237, 0.08) !important;
+  color: var(--vin-gold-bright) !important;
+  border: 1px solid rgba(212, 163, 115, 0.2) !important;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 側邊欄樹狀導航與筆記項目 */
+html.dark #sidebar-work-tree .tree-branch-header {
+  border-radius: 8px;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+html.dark #sidebar-work-tree .tree-branch-header:hover {
+  background: var(--vin-bg-surface) !important;
+}
+html.dark #sidebar-work-tree [id^="tree-caret-"] {
+  transition: transform 200ms var(--vin-ease-out) !important;
+}
+html.dark #sidebar-work-tree [id$="-count-badge"] {
+  background: rgba(235, 242, 237, 0.07) !important;
+  color: var(--vin-text-secondary) !important;
+}
+
+html.dark #sidebar .note-item,
+html.dark #notes-list > div {
+  border-radius: 9px;
+  transition: background-color 160ms ease, border-color 160ms ease, transform 150ms var(--vin-ease-out);
+}
+html.dark #notes-list > div:hover {
+  background: var(--vin-bg-surface) !important;
+}
+
+/* 側邊欄搜尋框 */
+html.dark #sidebar input[type="text"],
+html.dark #sidebar input[type="search"] {
+  background: var(--vin-bg-surface) !important;
+  border-color: var(--vin-border-subtle) !important;
+  color: var(--vin-text-primary) !important;
+}
+html.dark #sidebar input:focus {
+  border-color: var(--vin-sage-border) !important;
+  box-shadow: 0 0 0 2px rgba(63, 132, 94, 0.18) !important;
+}
+
+/* ==================== 5. 多重視圖切換列 ==================== */
+html.dark #view-mode-bar {
+  background: var(--vin-bg-rail) !important;
+  border-bottom: 1px solid var(--vin-border-subtle) !important;
+  height: 44px !important;
+}
+
+html.dark #view-mode-bar .view-tab-btn {
+  color: var(--vin-text-secondary) !important;
+  border: 1px solid transparent !important;
+  background: transparent !important;
+  border-radius: 9px !important;
+  padding: 5px 11px !important;
+  font-weight: 500 !important;
+}
+html.dark #view-mode-bar .view-tab-btn svg {
+  opacity: 0.72;
+  transition: opacity 180ms ease, transform 180ms var(--vin-ease-out);
+}
+html.dark #view-mode-bar .view-tab-btn:hover {
+  color: var(--vin-text-primary) !important;
+  background: rgba(235, 242, 237, 0.04) !important;
+}
+html.dark #view-mode-bar .view-tab-btn:hover svg {
+  opacity: 1;
+}
+html.dark #view-mode-bar .view-tab-btn.active {
+  color: #f3f8f5 !important;
+  font-weight: 600 !important;
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+/* 若尚未初始化滑塊時保底顯示啟用高亮 */
+html.dark #view-mode-bar:not(.has-vin-pill) .view-tab-btn.active {
+  background: var(--vin-sage-soft) !important;
+  border-color: var(--vin-sage-border) !important;
+}
+html.dark #view-mode-bar .view-tab-btn.active svg {
+  opacity: 1;
+  color: var(--vin-gold-bright) !important;
+  transform: scale(1.06);
+}
+
+html.dark #view-count-badge {
+  background: var(--vin-bg-surface) !important;
+  border: 1px solid var(--vin-border-subtle) !important;
+  color: var(--vin-text-secondary) !important;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 上傳進度條改為品牌松綠→香檳金光帶 */
+html.dark #upload-progress-bar {
+  background: linear-gradient(90deg, var(--vin-sage) 0%, var(--vin-sage-bright) 60%, var(--vin-gold-bright) 100%) !important;
+  height: 2.5px !important;
+}
+
+/* ==================== 6. 主工作畫布與筆記編輯器（編輯聖殿） ==================== */
+html.dark main {
+  background: var(--vin-bg-base) !important;
+}
+
+html.dark #main-scroll-container {
+  background:
+    radial-gradient(ellipse 68% 30% at 50% 0%, rgba(63, 132, 94, 0.085) 0%, rgba(212, 163, 115, 0.025) 45%, transparent 74%),
+    var(--vin-bg-base) !important;
+}
+
+html.dark #page-header {
+  border-bottom: 1px solid var(--vin-border-subtle) !important;
+}
+
+html.dark #note-title {
+  color: #f5f8f5 !important;
+  letter-spacing: -0.02em;
+}
+html.dark #note-title::placeholder {
+  color: rgba(162, 175, 167, 0.35) !important;
+}
+
+/* 編輯器頂部工具列：統一曜石膠囊按鈕 */
+html.dark #page-header button:not(#note-emoji-btn):not(.highlight-color-btn) {
+  transition: transform 140ms var(--vin-ease-out), background-color 160ms ease, border-color 160ms ease;
+}
+html.dark #page-header button:not(#note-emoji-btn):not(.highlight-color-btn):active {
+  transform: scale(0.95);
+}
+
+/* 分類屬性面板 */
+html.dark #note-properties-panel,
+html.dark #props-collapse-container,
+html.dark #page-header .rounded-xl.border {
+  background: var(--vin-bg-surface) !important;
+  border-color: var(--vin-border-subtle) !important;
+  box-shadow: var(--vin-inner-highlight) !important;
+}
+
+html.dark #page-header select,
+html.dark #page-header input[type="date"],
+html.dark #page-header input[type="text"]:not(#note-title) {
+  background: var(--vin-bg-base) !important;
+  border-color: var(--vin-border-default) !important;
+  color: var(--vin-text-primary) !important;
+  border-radius: 8px !important;
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+html.dark #page-header select:focus,
+html.dark #page-header input[type="date"]:focus {
+  border-color: var(--vin-sage-border) !important;
+  box-shadow: 0 0 0 2px rgba(63, 132, 94, 0.2) !important;
+  outline: none;
+}
+
+/* 編輯器正文字體對比與程式碼區塊 */
+html.dark #editor {
+  color: #e4ebe6 !important;
+  line-height: 1.78;
+}
+html.dark #editor pre {
+  background: #101513 !important;
+  border: 1px solid var(--vin-border-subtle) !important;
+  border-radius: 12px !important;
+}
+html.dark #editor blockquote {
+  border-left-color: var(--vin-gold) !important;
+  background: var(--vin-gold-soft) !important;
+  border-radius: 0 10px 10px 0;
+}
+
+/* 反向連結面板（Backlinks） */
+html.dark #note-backlinks-panel {
+  background: var(--vin-bg-surface) !important;
+  border: 1px solid var(--vin-border-subtle) !important;
+  border-radius: 14px !important;
+  box-shadow: var(--vin-inner-highlight) !important;
+}
+html.dark .lvi-backlink-card {
+  background: var(--vin-bg-elevated) !important;
+  border: 1px solid var(--vin-border-subtle) !important;
+  border-radius: 10px !important;
+  transition: transform 160ms var(--vin-ease-out), border-color 160ms ease, background-color 160ms ease !important;
+}
+html.dark .lvi-backlink-card:hover {
+  border-color: var(--vin-gold-border) !important;
+  background: var(--vin-bg-hover) !important;
+  transform: translateY(-1px);
+}
+
+/* 底部狀態列 */
+html.dark #editor-status-bar,
+html.dark footer {
+  background: var(--vin-bg-rail) !important;
+  border-top: 1px solid var(--vin-border-subtle) !important;
+  color: var(--vin-text-muted) !important;
+}
+
+/* ==================== 7. 表格資料庫與未分類檢視 ==================== */
+html.dark #view-table-container,
+html.dark #view-uncategorized-container,
+html.dark #view-calendar-container {
+  background: var(--vin-bg-base) !important;
+}
+
+html.dark #view-table-container table {
+  border-collapse: separate;
+  border-spacing: 0;
+}
+html.dark #view-table-container thead th {
+  background: var(--vin-bg-rail) !important;
+  color: var(--vin-text-secondary) !important;
+  border-bottom: 1px solid var(--vin-border-default) !important;
+}
+html.dark #view-table-container tbody tr {
+  background: var(--vin-bg-surface) !important;
+  transition: background-color 150ms ease;
+}
+html.dark #view-table-container tbody tr:hover {
+  background: var(--vin-bg-elevated) !important;
+}
+html.dark #view-table-container td {
+  border-bottom: 1px solid var(--vin-border-subtle) !important;
+}
+
+html.dark .uncat-card {
+  background: var(--vin-bg-surface) !important;
+  border: 1px solid var(--vin-border-subtle) !important;
+  border-radius: 14px !important;
+  box-shadow: var(--vin-inner-highlight), var(--vin-shadow-sm) !important;
+  transition: transform 180ms var(--vin-ease-out), border-color 180ms ease, box-shadow 180ms ease !important;
+}
+html.dark .uncat-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--vin-gold-border) !important;
+  box-shadow: var(--vin-shadow-md) !important;
+}
+
+/* ==================== 8. 待辦事項與案件追蹤（統一曜石卡片語言） ==================== */
+html.dark #view-tasks-container,
+html.dark #view-cases-container {
+  background:
+    radial-gradient(ellipse 70% 26% at 50% 0%, rgba(63, 132, 94, 0.07) 0%, transparent 72%),
+    var(--vin-bg-base) !important;
+}
+
+html.dark .lvi-todo-top-header,
+html.dark .lvi-todo-filter-bar,
+html.dark .lvi-todo-card,
+html.dark .lvi-case-card,
+html.dark .lvi-todo-summary-row,
+html.dark .lvi-case-summary-row,
+html.dark .lvi-todo-detail-navbar {
+  background: var(--vin-bg-surface) !important;
+  background-image: none !important;
+  border-color: var(--vin-border-subtle) !important;
+  box-shadow: var(--vin-inner-highlight), var(--vin-shadow-sm) !important;
+}
+
+html.dark .lvi-todo-summary-row,
+html.dark .lvi-case-summary-row {
+  transition: transform 170ms var(--vin-ease-out), border-color 170ms ease, background-color 170ms ease !important;
+}
+html.dark .lvi-todo-summary-row:hover,
+html.dark .lvi-case-summary-row:hover {
+  background: var(--vin-bg-elevated) !important;
+  border-color: var(--vin-sage-border) !important;
+  transform: translateY(-1px);
+}
+
+html.dark .lvi-todo-box,
+html.dark .lvi-todo-issue-box,
+html.dark .lvi-case-factory-test-box {
+  background: rgba(11, 14, 13, 0.52) !important;
+  border-color: var(--vin-border-subtle) !important;
+}
+
+html.dark .lvi-case-history-card {
+  background: var(--vin-bg-elevated) !important;
+  border-color: var(--vin-border-subtle) !important;
+  transition: border-color 160ms ease, background-color 160ms ease !important;
+}
+html.dark .lvi-case-history-card:hover {
+  border-color: var(--vin-gold-border) !important;
+}
+
+html.dark .lvi-todo-search-input,
+html.dark .lvi-todo-filter-select,
+html.dark .lvi-todo-textarea,
+html.dark .todo-title-input,
+html.dark .case-sn-input,
+html.dark .todo-box-select,
+html.dark .case-parts-input {
+  background: var(--vin-bg-base) !important;
+  border-color: var(--vin-border-default) !important;
+  color: var(--vin-text-primary) !important;
+}
+html.dark .lvi-todo-search-input:focus,
+html.dark .lvi-todo-textarea:focus,
+html.dark .todo-title-input:focus {
+  border-color: var(--vin-sage-border) !important;
+  box-shadow: 0 0 0 2px rgba(63, 132, 94, 0.2) !important;
+}
+
+html.dark .lvi-todo-btn-secondary {
+  background: var(--vin-bg-elevated) !important;
+  border-color: var(--vin-border-default) !important;
+  color: var(--vin-text-primary) !important;
+  transition: transform 140ms var(--vin-ease-out), border-color 160ms ease, background-color 160ms ease !important;
+}
+html.dark .lvi-todo-btn-secondary:hover {
+  background: var(--vin-bg-hover) !important;
+  border-color: var(--vin-gold-border) !important;
+}
+
+/* ==================== 9. 文件與手冊管理（品牌曜石×松綠×香檳金精調） ==================== */
+html.dark #view-docs-container {
+  background:
+    radial-gradient(ellipse 68% 26% at 50% 0%, rgba(63, 132, 94, 0.08) 0%, transparent 72%),
+    var(--vin-bg-base) !important;
+}
+
+html.dark .lvi-docs-title {
+  color: var(--vin-text-primary) !important;
+}
+html.dark .lvi-docs-subtitle {
+  color: var(--vin-text-secondary) !important;
+}
+html.dark .lvi-docs-sync-tag {
+  background: var(--vin-sage-soft) !important;
+  color: var(--vin-sage-bright) !important;
+  border: 1px solid var(--vin-sage-border);
+}
+html.dark .lvi-docs-sync-dot {
+  background: var(--vin-sage-bright) !important;
+  animation: vinSyncPulse 2.6s ease-in-out infinite;
+}
+
+html.dark .lvi-docs-btn-ghost {
+  background: var(--vin-bg-surface) !important;
+  border-color: var(--vin-border-subtle) !important;
+  color: var(--vin-text-secondary) !important;
+  transition: transform 140ms var(--vin-ease-out), background-color 160ms ease, border-color 160ms ease, color 160ms ease !important;
+}
+html.dark .lvi-docs-btn-ghost:hover {
+  background: var(--vin-bg-elevated) !important;
+  border-color: var(--vin-gold-border) !important;
+  color: var(--vin-text-primary) !important;
+  transform: translateY(-1px);
+}
+
+html.dark .lvi-docs-toolbar {
+  background: var(--vin-bg-surface) !important;
+  border-color: var(--vin-border-subtle) !important;
+  box-shadow: var(--vin-inner-highlight) !important;
+}
+html.dark .lvi-docs-search-input,
+html.dark .lvi-docs-select {
+  background: var(--vin-bg-base) !important;
+  border-color: var(--vin-border-default) !important;
+  color: var(--vin-text-primary) !important;
+}
+html.dark .lvi-docs-search-input:focus,
+html.dark .lvi-docs-select:focus {
+  border-color: var(--vin-sage-border) !important;
+  box-shadow: 0 0 0 2px rgba(63, 132, 94, 0.2) !important;
+}
+
+html.dark .lvi-docs-dropzone {
+  background: rgba(21, 26, 23, 0.65) !important;
+  border-color: var(--vin-border-default) !important;
+}
+html.dark .lvi-docs-dropzone:hover,
+html.dark .lvi-docs-dropzone.drag-over {
+  border-color: var(--vin-gold) !important;
+  background: var(--vin-gold-soft) !important;
+}
+html.dark .lvi-docs-dropzone svg {
+  color: var(--vin-gold-bright) !important;
+}
+
+html.dark .lvi-doc-machine-card {
+  background: var(--vin-bg-surface) !important;
+  border-color: var(--vin-border-subtle) !important;
+  box-shadow: var(--vin-inner-highlight), var(--vin-shadow-sm) !important;
+  animation: vinCardSlideIn 220ms var(--vin-ease-out) both;
+  transition: border-color 180ms ease, box-shadow 180ms ease;
+}
+html.dark .lvi-doc-machine-card:hover:not(.is-empty) {
+  border-color: var(--vin-border-default) !important;
+}
+html.dark .lvi-doc-machine-card.is-empty {
+  background: rgba(21, 26, 23, 0.45) !important;
+  border-color: rgba(235, 242, 237, 0.045) !important;
+  box-shadow: none !important;
+}
+html.dark .lvi-doc-type-folder {
+  border-top-color: var(--vin-border-subtle) !important;
+}
+html.dark .lvi-doc-type-pill {
+  background: var(--vin-gold-soft) !important;
+  color: var(--vin-gold-bright) !important;
+  border: 1px solid var(--vin-gold-border);
+}
+html.dark .lvi-doc-latest-badge {
+  background: var(--vin-sage-soft) !important;
+  color: var(--vin-sage-bright) !important;
+  border: 1px solid var(--vin-sage-border);
+}
+html.dark .lvi-doc-latest-card:hover,
+html.dark .lvi-doc-history-row:hover {
+  background: rgba(235, 242, 237, 0.035) !important;
+}
+html.dark .lvi-doc-action-btn {
+  background: var(--vin-bg-elevated) !important;
+  border-color: var(--vin-border-default) !important;
+  color: var(--vin-text-secondary) !important;
+  transition: transform 130ms var(--vin-ease-out), border-color 150ms ease, background-color 150ms ease, color 150ms ease !important;
+}
+html.dark .lvi-doc-action-btn:active {
+  transform: scale(0.95);
+}
+html.dark .lvi-doc-action-btn.primary {
+  background: var(--vin-sage-soft) !important;
+  border-color: var(--vin-sage-border) !important;
+  color: var(--vin-sage-bright) !important;
+}
+html.dark .lvi-doc-action-btn.primary:hover {
+  background: var(--vin-sage) !important;
+  border-color: var(--vin-sage-bright) !important;
+  color: #ffffff !important;
+}
+
+/* ==================== 10. 行事曆、全域彈窗、Toast 與手機底部工具列 ==================== */
+html.dark #view-calendar-container .calendar-day-cell,
+html.dark #calendar-grid > div {
+  background: var(--vin-bg-surface) !important;
+  border-color: var(--vin-border-subtle) !important;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+html.dark #calendar-grid > div:hover {
+  background: var(--vin-bg-elevated) !important;
+  border-color: var(--vin-sage-border) !important;
+}
+
+html.dark .lvi-modal > div,
+html.dark #settings-modal > div,
+html.dark #tag-manager-modal > div,
+html.dark #action-history-modal > div {
+  background: var(--vin-bg-surface) !important;
+  border: 1px solid var(--vin-border-default) !important;
+  box-shadow: var(--vin-shadow-lg) !important;
+}
+
+/* Toast 浮動提示膠囊（曜石磨砂＋香檳金微光邊） */
+#toast {
+  transition: opacity 220ms var(--vin-ease-out), transform 260ms var(--vin-ease-spring) !important;
+}
+#toast.opacity-0 {
+  transform: translateY(10px) scale(0.96);
+}
+#toast:not(.opacity-0) {
+  transform: translateY(0) scale(1);
+}
+html.dark #toast {
+  background: rgba(21, 26, 23, 0.94) !important;
+  border: 1px solid var(--vin-gold-border) !important;
+  color: var(--vin-text-primary) !important;
+  backdrop-filter: blur(14px);
+  box-shadow: var(--vin-shadow-md) !important;
+}
+
+/* 手機底部快捷工具列（曜石毛玻璃 Dock） */
+html.dark #mobile-bottom-toolbar {
+  background: rgba(16, 20, 18, 0.9) !important;
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border-top: 1px solid var(--vin-border-default) !important;
+}
+html.dark #mobile-bottom-toolbar button {
+  transition: transform 130ms var(--vin-ease-out), background-color 150ms ease;
+}
+html.dark #mobile-bottom-toolbar button:active {
+  transform: scale(0.92);
+}
+
+/* 尊重系統減少動態設定 */
+@media (prefers-reduced-motion: reduce) {
+  .view-transition-active,
+  .note-open-animate,
+  .lvi-modal:not(.hidden),
+  .lvi-modal:not(.hidden) > div,
+  #template-menu:not(.hidden),
+  #export-menu:not(.hidden),
+  .lvi-doc-machine-card,
+  html.dark .lvi-docs-sync-dot {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* ==================== 11. v3.6.0 視覺品管收尾微調 ==================== */
+/* 確保深淺色主題切換鈕太陽／月亮圖示 100% 清晰顯現 */
+html.dark #theme-toggle-btn .lucide-sun,
+html.dark #theme-toggle-btn [data-lucide="sun"] {
+  display: block !important;
+  color: var(--vin-gold-bright) !important;
+}
+html.dark #theme-toggle-btn .lucide-moon,
+html.dark #theme-toggle-btn [data-lucide="moon"] {
+  display: none !important;
+}
+html:not(.dark) #theme-toggle-btn .lucide-moon,
+html:not(.dark) #theme-toggle-btn [data-lucide="moon"] {
+  display: block !important;
+}
+html:not(.dark) #theme-toggle-btn .lucide-sun,
+html:not(.dark) #theme-toggle-btn [data-lucide="sun"] {
+  display: none !important;
+}
+
+/* 側邊欄分類導航樹選中項目統一為森韻松綠微光（消除舊版亮藍突兀色塊，不動子樹容器底色） */
+html.dark #sidebar-work-tree .border-l-2 {
+  border-left-color: var(--vin-border-default) !important;
+  background: transparent !important;
+}
+html.dark #sidebar-work-tree .work-tag-item.active,
+html.dark #sidebar-work-tree button.active,
+html.dark #sidebar-work-tree .bg-blue-50,
+html.dark #sidebar-work-tree .bg-blue-100,
+html.dark #sidebar-work-tree .dark\:bg-blue-900\/30,
+html.dark #sidebar-work-tree .dark\:bg-blue-900\/40,
+html.dark #sidebar-work-tree .dark\:bg-blue-950\/50,
+html.dark #sidebar-work-tree .dark\:bg-blue-950\/60 {
+  background: var(--vin-sage-soft) !important;
+  border-color: var(--vin-sage-border) !important;
+  color: #e9f5ee !important;
+}
+html.dark #sidebar-work-tree .text-blue-600,
+html.dark #sidebar-work-tree .dark\:text-blue-400,
+html.dark #sidebar-work-tree .dark\:text-blue-300 {
+  color: var(--vin-sage-bright) !important;
+}
+
+/* 手機底部「插行」快捷鍵同步森韻松綠風格 */
+html.dark #mb-tool-insert-line {
+  background: var(--vin-sage-soft) !important;
+  border-color: var(--vin-sage-border) !important;
+  color: var(--vin-sage-bright) !important;
+}
+
+/* 手機極窄螢幕頂部留白優化（側邊欄仍保留完整版號徽章） */
+@media (max-width: 480px) {
+  #header-version-badge {
+    display: none !important;
+  }
+}

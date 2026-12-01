@@ -1,4 +1,4 @@
-const APP_VERSION = 'v3.5.8'; // 2026.11.30 (VIN NOTE 全套縮圖／Favicon／PWA 圖示升級平滑 22% 圓角透明收邊)
+const APP_VERSION = 'v3.6.0'; // 2026.12.01 (VIN NOTE Obsidian Atelier 全新深色美學介面、全站風格統一與流暢轉場微互動引擎)
 console.log('🚀 VIN NOTE ' + APP_VERSION + ' Initialized.');
 // 啟動時自動遷移歷史資料夾名稱至 LVI_Note
 if (localStorage.getItem('cloudnotes_folder_name') === 'DriveNotes') {
@@ -440,7 +440,7 @@ const state = {
   isFullWidth: localStorage.getItem('cloudnotes_fullwidth') === 'true',
   pendingPasteUrl: null,
   pendingPasteRange: null,
-  theme: localStorage.getItem('cloudnotes_theme') || 'light',
+  theme: localStorage.getItem('cloudnotes_theme') || 'dark',
   autoSaveTimer: null,
   tokenRefreshTimer: null
 };
@@ -901,7 +901,7 @@ function bootLviAppOnce() {
     if (localStorage.getItem('lvi_just_upgraded') === APP_VERSION) {
       localStorage.removeItem('lvi_just_upgraded');
       setTimeout(() => {
-        showToast('🎉 已成功更新至 VIN NOTE ' + APP_VERSION + '（圓角收邊品牌圖示優化）', 5000);
+        showToast('✨ 已升級至 VIN NOTE ' + APP_VERSION + '（Obsidian Atelier 深色美學與流暢轉場上線）', 5000);
       }, 600);
     }
   } catch (e) { console.warn('Version sync error:', e); }
@@ -29965,7 +29965,7 @@ function savePersistentActionHistory() {
         snapshotPayload: dehydrateHistoryValue(rec.snapshotPayload || null, pool, poolMap)
       }));
       return JSON.stringify({
-        version: 'v3.5.8',
+        version: 'v3.6.0',
         maxSteps: PERSISTENT_MAX_STEPS,
         historyIndex: Math.max(-1, Math.min(records.length - 1, state.historyIndex - idxOffset)),
         pool,
@@ -32450,7 +32450,7 @@ savePersistentActionHistory = function() {
     }));
 
     const fullJson = JSON.stringify({
-      version: 'v3.5.8',
+      version: 'v3.6.0',
       maxSteps: PERSISTENT_MAX_STEPS,
       historyIndex: Math.max(-1, Math.min(records.length - 1, state.historyIndex)),
       pool,
@@ -32480,7 +32480,7 @@ savePersistentActionHistory = function() {
             snapshotPayload: dehydrateHistoryValue(rec.snapshotPayload || null, subPool, subMap)
           }));
           localStorage.setItem(PERSISTENT_ACTION_HISTORY_KEY, JSON.stringify({
-            version: 'v3.5.8',
+            version: 'v3.6.0',
             maxSteps: PERSISTENT_MAX_STEPS,
             historyIndex: Math.max(-1, Math.min(subRecords.length - 1, state.historyIndex - offset)),
             pool: subPool,
@@ -42514,4 +42514,142 @@ function routeCompletedMediaToOriginNoteV354(originNoteKey, originNoteRef, place
     console.error('routeCompletedMediaToOriginNoteV354 error:', err);
     return false;
   }
+}
+
+
+
+// ============================================================================
+// ✨ VIN NOTE v3.6.0 Obsidian Atelier 互動與轉場動畫引擎
+// 1. 頂部多重視圖分頁列 (#view-mode-bar) 絲滑跟隨滑塊 (#vin-tab-sliding-pill)
+// 2. 所有視圖切換統一觸發 GPU 加速淡入上滑轉場 (.view-transition-active)
+// 3. Toast 提示改為可重設計時器，避免連續觸發時提前閃退
+// ============================================================================
+
+let _vinTabPillResizeRaf = null;
+let _vinToastTimerV360 = null;
+
+function ensureVinSlidingTabPillV360() {
+  const bar = document.getElementById('view-mode-bar');
+  if (!bar) return null;
+  const tabGroup = bar.firstElementChild;
+  if (!tabGroup) return null;
+  let pill = document.getElementById('vin-tab-sliding-pill');
+  if (!pill) {
+    pill = document.createElement('span');
+    pill.id = 'vin-tab-sliding-pill';
+    pill.setAttribute('aria-hidden', 'true');
+    tabGroup.insertBefore(pill, tabGroup.firstChild);
+  }
+  bar.classList.add('has-vin-pill');
+  return pill;
+}
+
+function syncVinViewTabPillV360(immediate = false) {
+  try {
+    const pill = ensureVinSlidingTabPillV360();
+    const bar = document.getElementById('view-mode-bar');
+    if (!pill || !bar) return;
+    const activeTab = bar.querySelector('.view-tab-btn.active');
+    if (!activeTab) {
+      pill.style.opacity = '0';
+      return;
+    }
+    const left = activeTab.offsetLeft;
+    const width = activeTab.offsetWidth;
+    if (width <= 0) return;
+
+    if (immediate) {
+      const prevTrans = pill.style.transition;
+      pill.style.transition = 'none';
+      pill.style.width = `${width}px`;
+      pill.style.transform = `translate3d(${left}px, 0, 0)`;
+      pill.style.opacity = '1';
+      void pill.offsetWidth;
+      pill.style.transition = prevTrans;
+    } else {
+      pill.style.width = `${width}px`;
+      pill.style.transform = `translate3d(${left}px, 0, 0)`;
+      pill.style.opacity = '1';
+    }
+
+    // 手機窄螢幕自動將啟用分頁平滑捲入可視範圍
+    if (window.innerWidth < 768 && typeof activeTab.scrollIntoView === 'function') {
+      try {
+        activeTab.scrollIntoView({ behavior: immediate ? 'auto' : 'smooth', block: 'nearest', inline: 'center' });
+      } catch (e) {}
+    }
+  } catch (e) {}
+}
+
+function replayVinActiveViewAnimationV360(viewName) {
+  const viewContainerMap = {
+    editor: 'main-scroll-container',
+    table: 'view-table-container',
+    uncategorized: 'view-uncategorized-container',
+    tasks: 'view-tasks-container',
+    todos: 'view-tasks-container',
+    cases: 'view-cases-container',
+    docs: 'view-docs-container',
+    calendar: 'view-calendar-container'
+  };
+  const targetId = viewContainerMap[viewName];
+  if (!targetId) return;
+  const el = document.getElementById(targetId);
+  if (!el || el.classList.contains('hidden')) return;
+  el.classList.remove('view-transition-active');
+  void el.offsetWidth;
+  el.classList.add('view-transition-active');
+}
+
+// 掛載至 switchView：確保所有視圖切換皆同步滑動分頁滑塊與轉場進場動畫
+if (typeof switchView === 'function' && !window._vinMotionSwitchViewBoundV360) {
+  window._vinMotionSwitchViewBoundV360 = true;
+  const _origSwitchViewV360 = switchView;
+  switchView = function(viewName) {
+    const res = _origSwitchViewV360.apply(this, arguments);
+    requestAnimationFrame(() => {
+      syncVinViewTabPillV360(false);
+      replayVinActiveViewAnimationV360(viewName);
+    });
+    return res;
+  };
+}
+
+// 強化 showToast 計時器防重疊閃退
+if (typeof showToast === 'function' && !window._vinToastEnhancedV360) {
+  window._vinToastEnhancedV360 = true;
+  showToast = function(message, duration = 3000) {
+    if (!DOM.toast) return;
+    if (_vinToastTimerV360) {
+      clearTimeout(_vinToastTimerV360);
+      _vinToastTimerV360 = null;
+    }
+    DOM.toastMessage.textContent = message;
+    DOM.toast.classList.remove('opacity-0', 'pointer-events-none');
+    _vinToastTimerV360 = setTimeout(() => {
+      _vinToastTimerV360 = null;
+      DOM.toast.classList.add('opacity-0', 'pointer-events-none');
+    }, duration);
+  };
+}
+
+// 啟動與視窗縮放時精準對齊分頁滑塊
+if (!window._vinMotionInitBoundV360) {
+  window._vinMotionInitBoundV360 = true;
+  const _initVinMotionOnReady = () => {
+    syncVinViewTabPillV360(true);
+    setTimeout(() => syncVinViewTabPillV360(true), 220);
+  };
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', _initVinMotionOnReady);
+  } else {
+    _initVinMotionOnReady();
+  }
+  window.addEventListener('resize', () => {
+    if (_vinTabPillResizeRaf) cancelAnimationFrame(_vinTabPillResizeRaf);
+    _vinTabPillResizeRaf = requestAnimationFrame(() => {
+      _vinTabPillResizeRaf = null;
+      syncVinViewTabPillV360(true);
+    });
+  });
 }
