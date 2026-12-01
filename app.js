@@ -1,4 +1,4 @@
-const APP_VERSION = 'v3.6.0'; // 2026.12.01 (VIN NOTE Obsidian Atelier 全新深色美學介面、全站風格統一與流暢轉場微互動引擎)
+const APP_VERSION = 'v3.6.1'; // 2026.12.01 (文件與手冊重寫為 Google Drive _docs 雲端真實源＋IndexedDB 雙倉備份＋遺失資料自動救援引擎)
 console.log('🚀 VIN NOTE ' + APP_VERSION + ' Initialized.');
 // 啟動時自動遷移歷史資料夾名稱至 LVI_Note
 if (localStorage.getItem('cloudnotes_folder_name') === 'DriveNotes') {
@@ -901,7 +901,7 @@ function bootLviAppOnce() {
     if (localStorage.getItem('lvi_just_upgraded') === APP_VERSION) {
       localStorage.removeItem('lvi_just_upgraded');
       setTimeout(() => {
-        showToast('✨ 已升級至 VIN NOTE ' + APP_VERSION + '（Obsidian Atelier 深色美學與流暢轉場上線）', 5000);
+        showToast('🛟 已升級至 VIN NOTE ' + APP_VERSION + '（文件與手冊全面升級 Google Drive 雲端同步＋自動救援引擎）', 5000);
       }, 600);
     }
   } catch (e) { console.warn('Version sync error:', e); }
@@ -1888,7 +1888,7 @@ async function fetchNotesList(silent = false) {
       headers: { Authorization: `Bearer ${state.accessToken}` }
     });
     const folderData = await folderRes.json();
-    const subfolders = (folderData.files || []).filter(f => f.name !== '_assets' && !f.name.startsWith('_deprecated'));
+    const subfolders = (folderData.files || []).filter(f => f.name !== '_assets' && f.name !== '_docs' && !f.name.startsWith('_deprecated'));
     subfolders.forEach(f => {
       state.categoryFolderMap[f.name] = f.id;
     });
@@ -29965,7 +29965,7 @@ function savePersistentActionHistory() {
         snapshotPayload: dehydrateHistoryValue(rec.snapshotPayload || null, pool, poolMap)
       }));
       return JSON.stringify({
-        version: 'v3.6.0',
+        version: 'v3.6.1',
         maxSteps: PERSISTENT_MAX_STEPS,
         historyIndex: Math.max(-1, Math.min(records.length - 1, state.historyIndex - idxOffset)),
         pool,
@@ -32450,7 +32450,7 @@ savePersistentActionHistory = function() {
     }));
 
     const fullJson = JSON.stringify({
-      version: 'v3.6.0',
+      version: 'v3.6.1',
       maxSteps: PERSISTENT_MAX_STEPS,
       historyIndex: Math.max(-1, Math.min(records.length - 1, state.historyIndex)),
       pool,
@@ -32480,7 +32480,7 @@ savePersistentActionHistory = function() {
             snapshotPayload: dehydrateHistoryValue(rec.snapshotPayload || null, subPool, subMap)
           }));
           localStorage.setItem(PERSISTENT_ACTION_HISTORY_KEY, JSON.stringify({
-            version: 'v3.6.0',
+            version: 'v3.6.1',
             maxSteps: PERSISTENT_MAX_STEPS,
             historyIndex: Math.max(-1, Math.min(subRecords.length - 1, state.historyIndex - offset)),
             pool: subPool,
@@ -40843,9 +40843,16 @@ bindV328LiveTitleBacklinksSync();
 // ============================================================================
 
 const LVI_DOC_LIB_STORAGE_KEY = 'lvi_doc_library_v350';
+const LVI_DOC_LIB_BACKUP_KEY = 'lvi_doc_library_backup_v361';
 const LVI_DOC_TYPES_STORAGE_KEY = 'lvi_doc_types_v350';
+const LVI_DOC_DELETED_IDS_KEY = 'lvi_doc_deleted_ids_v361';
+const LVI_DOC_DELETED_TYPES_KEY = 'lvi_doc_deleted_types_v361';
 const LVI_DOC_IDB_NAME = 'LVI_Note_DocLibrary_IDB';
+const LVI_DOC_IDB_VERSION = 2;
 const LVI_DOC_IDB_STORE = 'doc_blobs';
+const LVI_DOC_IDB_META_STORE = 'doc_meta_backup';
+const LVI_DOC_DRIVE_FOLDER_NAME = '_docs';
+const LVI_DOC_DRIVE_INDEX_NAME = 'vin_doc_library_index.json';
 
 const DEFAULT_DOC_TYPES_V350 = [
   'CAL',
@@ -40860,6 +40867,11 @@ const DEFAULT_DOC_TYPES_V350 = [
 
 state.docLibrary = [];
 state.docTypes = [...DEFAULT_DOC_TYPES_V350];
+state.deletedDocIds = [];
+state.deletedDocTypes = [];
+state.docsFolderId = null;
+state.docIndexFileId = null;
+state.isSyncingDocLibrary = false;
 state.docFilterSearch = '';
 state.docFilterMachine = '';
 state.docFilterType = '';
@@ -40868,6 +40880,20 @@ state.docCollapsedMachines = {};
 state.docPendingConfirmQueue = [];
 
 function loadDocLibraryFromLocal() {
+  try {
+    const rawDelIds = localStorage.getItem(LVI_DOC_DELETED_IDS_KEY);
+    if (rawDelIds) {
+      const parsed = JSON.parse(rawDelIds);
+      if (Array.isArray(parsed)) state.deletedDocIds = Array.from(new Set(parsed.filter(Boolean)));
+    }
+  } catch (e) {}
+  try {
+    const rawDelTypes = localStorage.getItem(LVI_DOC_DELETED_TYPES_KEY);
+    if (rawDelTypes) {
+      const parsed = JSON.parse(rawDelTypes);
+      if (Array.isArray(parsed)) state.deletedDocTypes = Array.from(new Set(parsed.filter(Boolean)));
+    }
+  } catch (e) {}
   try {
     const rawTypes = localStorage.getItem(LVI_DOC_TYPES_STORAGE_KEY);
     if (rawTypes) {
@@ -40880,37 +40906,77 @@ function loadDocLibraryFromLocal() {
   } catch (e) {}
   try {
     const rawLib = localStorage.getItem(LVI_DOC_LIB_STORAGE_KEY);
-    if (rawLib) {
-      const parsed = JSON.parse(rawLib);
-      if (Array.isArray(parsed)) {
-        state.docLibrary = parsed;
-      }
+    const rawBackup = localStorage.getItem(LVI_DOC_LIB_BACKUP_KEY);
+    const primaryArr = rawLib ? safeJsonParse(rawLib, null) : null;
+    const backupArr = rawBackup ? safeJsonParse(rawBackup, null) : null;
+    const deletedSet = new Set(state.deletedDocIds || []);
+
+    if (Array.isArray(primaryArr) && primaryArr.length > 0) {
+      state.docLibrary = primaryArr.filter(d => d && d.id && !deletedSet.has(d.id));
+    } else if (Array.isArray(backupArr) && backupArr.length > 0) {
+      // 主鍵遺失或為空但緊急鏡像有資料時自動復原
+      state.docLibrary = backupArr.filter(d => d && d.id && !deletedSet.has(d.id));
+      try {
+        localStorage.setItem(LVI_DOC_LIB_STORAGE_KEY, JSON.stringify(state.docLibrary));
+      } catch (e) {}
+    } else if (Array.isArray(primaryArr)) {
+      state.docLibrary = [];
     }
   } catch (e) {}
 }
 
-function saveDocLibraryToLocal() {
+function saveDocLibraryToLocal(options = {}) {
+  const { skipCloudPush = false, allowEmptyBackupOverwrite = false } = options || {};
+  const docsList = Array.isArray(state.docLibrary) ? state.docLibrary : [];
+  const typesList = Array.isArray(state.docTypes) && state.docTypes.length > 0 ? state.docTypes : DEFAULT_DOC_TYPES_V350;
+  const delIdsList = Array.isArray(state.deletedDocIds) ? state.deletedDocIds : [];
+  const delTypesList = Array.isArray(state.deletedDocTypes) ? state.deletedDocTypes : [];
+
   try {
-    localStorage.setItem(LVI_DOC_LIB_STORAGE_KEY, JSON.stringify(state.docLibrary || []));
-    localStorage.setItem(LVI_DOC_TYPES_STORAGE_KEY, JSON.stringify(state.docTypes || DEFAULT_DOC_TYPES_V350));
+    localStorage.setItem(LVI_DOC_LIB_STORAGE_KEY, JSON.stringify(docsList));
+    localStorage.setItem(LVI_DOC_TYPES_STORAGE_KEY, JSON.stringify(typesList));
+    localStorage.setItem(LVI_DOC_DELETED_IDS_KEY, JSON.stringify(delIdsList));
+    localStorage.setItem(LVI_DOC_DELETED_TYPES_KEY, JSON.stringify(delTypesList));
+    if (docsList.length > 0 || allowEmptyBackupOverwrite) {
+      localStorage.setItem(LVI_DOC_LIB_BACKUP_KEY, JSON.stringify(docsList));
+    }
   } catch (e) {
     console.warn('saveDocLibraryToLocal error:', e);
   }
+
+  // 雙軌備份中繼資料至 IndexedDB（即使 localStorage 被清空亦不會遺失索引）
+  saveDocMetaSnapshotToIDBV361({
+    docLibrary: docsList,
+    docTypes: typesList,
+    deletedDocIds: delIdsList,
+    deletedDocTypes: delTypesList,
+    updatedAt: Date.now()
+  }).catch(() => {});
+
   updateSidebarDocsCountBadge();
+  updateDocsSyncStatusBadgeV361();
+
+  if (!skipCloudPush && state.accessToken && state.folderId) {
+    scheduleDocIndexCloudSaveV361();
+  }
 }
 
 function openDocBlobIDB() {
-  return new Promise((resolve, reject) => {
+  return new Promise((resolve) => {
     if (!window.indexedDB) {
       resolve(null);
       return;
     }
     try {
-      const req = window.indexedDB.open(LVI_DOC_IDB_NAME, 1);
+      const req = window.indexedDB.open(LVI_DOC_IDB_NAME, LVI_DOC_IDB_VERSION);
       req.onupgradeneeded = (e) => {
         const db = e.target.result;
+        // 嚴格保留既有 doc_blobs 檔案倉，絕不覆寫或刪除既有檔案
         if (!db.objectStoreNames.contains(LVI_DOC_IDB_STORE)) {
           db.createObjectStore(LVI_DOC_IDB_STORE);
+        }
+        if (!db.objectStoreNames.contains(LVI_DOC_IDB_META_STORE)) {
+          db.createObjectStore(LVI_DOC_IDB_META_STORE);
         }
       };
       req.onsuccess = (e) => resolve(e.target.result);
@@ -40919,6 +40985,73 @@ function openDocBlobIDB() {
       resolve(null);
     }
   });
+}
+
+async function saveDocMetaSnapshotToIDBV361(snapshot) {
+  try {
+    const db = await openDocBlobIDB();
+    if (!db || !db.objectStoreNames.contains(LVI_DOC_IDB_META_STORE)) return false;
+    return await new Promise((resolve) => {
+      try {
+        const tx = db.transaction(LVI_DOC_IDB_META_STORE, 'readwrite');
+        tx.objectStore(LVI_DOC_IDB_META_STORE).put(snapshot, 'snapshot_v361');
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(false);
+      } catch (err) {
+        resolve(false);
+      }
+    });
+  } catch (e) {
+    return false;
+  }
+}
+
+async function getDocMetaSnapshotFromIDBV361() {
+  try {
+    const db = await openDocBlobIDB();
+    if (!db || !db.objectStoreNames.contains(LVI_DOC_IDB_META_STORE)) return null;
+    return await new Promise((resolve) => {
+      try {
+        const tx = db.transaction(LVI_DOC_IDB_META_STORE, 'readonly');
+        const req = tx.objectStore(LVI_DOC_IDB_META_STORE).get('snapshot_v361');
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => resolve(null);
+      } catch (err) {
+        resolve(null);
+      }
+    });
+  } catch (e) {
+    return null;
+  }
+}
+
+async function listAllDocBlobsFromIDBV361() {
+  try {
+    const db = await openDocBlobIDB();
+    if (!db || !db.objectStoreNames.contains(LVI_DOC_IDB_STORE)) return [];
+    return await new Promise((resolve) => {
+      const results = [];
+      try {
+        const tx = db.transaction(LVI_DOC_IDB_STORE, 'readonly');
+        const store = tx.objectStore(LVI_DOC_IDB_STORE);
+        const cursorReq = store.openCursor();
+        cursorReq.onsuccess = (e) => {
+          const cursor = e.target.result;
+          if (cursor) {
+            results.push({ id: String(cursor.key), blob: cursor.value });
+            cursor.continue();
+          } else {
+            resolve(results);
+          }
+        };
+        cursorReq.onerror = () => resolve(results);
+      } catch (err) {
+        resolve(results);
+      }
+    });
+  } catch (e) {
+    return [];
+  }
 }
 
 async function saveDocBlobToIDB(docId, fileObj) {
@@ -41277,34 +41410,62 @@ async function commitDocArchiveQueueV350() {
   const queue = state.docPendingConfirmQueue || [];
   if (queue.length === 0) return;
 
+  const newlyCreated = [];
   for (const item of queue) {
-    const docId = 'doc_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+    const nowTs = Date.now();
+    const docId = 'doc_' + nowTs + '_' + Math.random().toString(36).slice(2, 8);
     let hasBlob = false;
     if (item.fileObj) {
       hasBlob = await saveDocBlobToIDB(docId, item.fileObj);
     }
-    state.docLibrary.push({
+    const entry = {
       id: docId,
       fileName: item.fileName,
       machine: item.machine || '未分類',
       docType: item.docType || '其他文件',
-      fileLastModified: Number(item.fileLastModified) || Date.now(),
-      archivedAt: Date.now(),
+      fileLastModified: Number(item.fileLastModified) || nowTs,
+      archivedAt: nowTs,
+      updatedAt: nowTs,
       fileSize: Number(item.fileSize) || 0,
       mimeType: item.mimeType || '',
       note: String(item.note || '').trim(),
-      hasBlob
-    });
+      hasBlob,
+      driveFileId: null,
+      cloudSynced: false
+    };
+    state.docLibrary.push(entry);
+    newlyCreated.push({ entry, fileObj: item.fileObj || null });
     // 確保歸檔後該機台保持展開狀態方便檢視
     state.docCollapsedMachines[item.machine || '未分類'] = false;
   }
 
   state.docPendingConfirmQueue = [];
-  saveDocLibraryToLocal();
+  saveDocLibraryToLocal({ skipCloudPush: true });
   closeDocArchiveConfirmModal();
   renderDocsView();
-  if (typeof showToast === 'function') {
-    showToast(`✅ 已成功歸檔 ${queue.length} 份文件（依檔案最後修改日期自動區分最新／歷史）`, 'success');
+
+  if (state.accessToken) {
+    if (typeof showToast === 'function') {
+      showToast(`✅ 已歸檔 ${queue.length} 份文件，正在同步至 Google Drive 雲端...`, 2800);
+    }
+    // 非阻塞背景上傳檔案本體與索引至 Google Drive _docs 資料夾
+    (async () => {
+      try {
+        for (const pair of newlyCreated) {
+          if (pair.fileObj) {
+            await uploadSingleDocToDriveV361(pair.entry, pair.fileObj);
+          }
+        }
+        await saveDocLibraryIndexToDriveV361(true);
+        saveDocLibraryToLocal({ skipCloudPush: true });
+        renderDocsView();
+      } catch (cloudErr) {
+        console.warn('文件背景雲端上傳失敗（已安全保存在本機 IndexedDB，連線後將自動補傳）:', cloudErr);
+        updateDocsSyncStatusBadgeV361();
+      }
+    })();
+  } else if (typeof showToast === 'function') {
+    showToast(`✅ 已歸檔 ${queue.length} 份文件至本機雙層快取（登入 Google 後自動同步雲端）`, 3500);
   }
 }
 
@@ -41317,10 +41478,29 @@ function closeDocArchiveConfirmModal() {
 async function downloadOrPreviewDocV350(docId) {
   const doc = (state.docLibrary || []).find(d => d.id === docId);
   if (!doc) return;
-  const blob = await getDocBlobFromIDB(docId);
+  let blob = await getDocBlobFromIDB(docId);
+
+  // 若為新裝置或本機快取已清，自動從 Google Drive 雲端真實源下載並寫回本機 IndexedDB
+  if (!blob && doc.driveFileId) {
+    if (state.accessToken) {
+      if (typeof showToast === 'function') {
+        showToast(`☁️ 正在從 Google Drive 下載「${doc.fileName}」...`, 2500);
+      }
+      blob = await downloadDocBlobFromDriveV361(doc);
+      if (blob) {
+        await saveDocBlobToIDB(docId, blob);
+        doc.hasBlob = true;
+        saveDocLibraryToLocal({ skipCloudPush: true });
+      }
+    } else {
+      window.open(`https://drive.google.com/file/d/${encodeURIComponent(doc.driveFileId)}/view`, '_blank', 'noopener,noreferrer');
+      return;
+    }
+  }
+
   if (!blob) {
     if (typeof showToast === 'function') {
-      showToast('⚠️ 找不到本機檔案內容（僅存有索引中繼資料）', 'warning');
+      showToast('⚠️ 找不到此檔案的本機或雲端內容（請先登入 Google 並點擊「救援／同步」）', 3500);
     }
     return;
   }
@@ -41381,10 +41561,29 @@ function openMoveDocModalV350(docId) {
 async function deleteDocEntryV350(docId) {
   const idx = (state.docLibrary || []).findIndex(d => d.id === docId);
   if (idx === -1) return;
+  const targetDoc = state.docLibrary[idx];
   state.docLibrary.splice(idx, 1);
+
+  // 🛡️ 墓碑防復活保護：刪除文件時記錄 ID 墓碑，避免雲端聯集還原
+  if (!Array.isArray(state.deletedDocIds)) state.deletedDocIds = [];
+  if (!state.deletedDocIds.includes(docId)) {
+    state.deletedDocIds.push(docId);
+  }
+  if (targetDoc && targetDoc.driveFileId && !state.deletedDocIds.includes(targetDoc.driveFileId)) {
+    state.deletedDocIds.push(targetDoc.driveFileId);
+  }
+
   await deleteDocBlobFromIDB(docId);
-  saveDocLibraryToLocal();
+  saveDocLibraryToLocal({ allowEmptyBackupOverwrite: true });
   renderDocsView();
+
+  // 背景同步將 Google Drive 上對應檔案移至垃圾桶
+  if (targetDoc && targetDoc.driveFileId && state.accessToken) {
+    fetch(`https://www.googleapis.com/drive/v3/files/${targetDoc.driveFileId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${state.accessToken}` }
+    }).catch(err => console.warn('雲端刪除文件略過:', err));
+  }
 }
 
 function updateSidebarDocsCountBadge() {
@@ -41421,12 +41620,18 @@ function renameDocTypeV351(oldName, rawNewName) {
 
   // 2. 同步更新所有已歸檔文件之文件種類
   let migratedCount = 0;
+  const renameNow = Date.now();
   (state.docLibrary || []).forEach(d => {
     if (d && d.docType === oldKey) {
       d.docType = newKey;
+      d.updatedAt = renameNow;
       migratedCount++;
     }
   });
+  // 若新名稱曾存在於刪除墓碑則移出
+  if (Array.isArray(state.deletedDocTypes)) {
+    state.deletedDocTypes = state.deletedDocTypes.filter(x => x !== newKey);
+  }
 
   // 3. 同步更新目前篩選條件與待確認佇列
   if (state.docFilterType === oldKey) {
@@ -41522,6 +41727,8 @@ function renderDocTypeManagerListV350() {
     btn.addEventListener('click', () => {
       const target = btn.getAttribute('data-type');
       state.docTypes = (state.docTypes || []).filter(x => x !== target);
+      if (!Array.isArray(state.deletedDocTypes)) state.deletedDocTypes = [];
+      if (target && !state.deletedDocTypes.includes(target)) state.deletedDocTypes.push(target);
       if (state.docTypeEditingName === target) state.docTypeEditingName = null;
       saveDocLibraryToLocal();
       renderDocTypeManagerListV350();
@@ -41665,6 +41872,7 @@ function renderDocsView() {
                       <span>${formatDocTimestampV350(h.fileLastModified)}</span>
                       <span>·</span>
                       <span>${formatDocFileSizeV350(h.fileSize)}</span>
+                      ${h.driveFileId ? `<span>·</span><span class="text-emerald-600 dark:text-emerald-400">☁️ 雲端</span>` : `<span>·</span><span class="text-amber-600 dark:text-amber-400">⏳ 待同步</span>`}
                       ${h.note ? `<span>·</span><span class="lvi-doc-note-chip">${escapeDocHtmlV350(h.note)}</span>` : ''}
                     </div>
                   </div>
@@ -41698,6 +41906,7 @@ function renderDocsView() {
                   <span>${formatDocTimestampV350(latest.fileLastModified)}</span>
                   <span>·</span>
                   <span>${formatDocFileSizeV350(latest.fileSize)}</span>
+                  ${latest.driveFileId ? `<span>·</span><span class="text-emerald-600 dark:text-emerald-400">☁️ 雲端</span>` : `<span>·</span><span class="text-amber-600 dark:text-amber-400">⏳ 待同步</span>`}
                   ${latest.note ? `<span>·</span><span class="lvi-doc-note-chip">${escapeDocHtmlV350(latest.note)}</span>` : ''}
                 </div>
               </div>
@@ -41895,6 +42104,7 @@ function initDocManagerModuleV350() {
           if (mSel) doc.machine = mSel.value;
           if (tSel) doc.docType = tSel.value;
           if (nInp) doc.note = nInp.value.trim();
+          doc.updatedAt = Date.now();
           saveDocLibraryToLocal();
           renderDocsView();
         }
@@ -42653,3 +42863,644 @@ if (!window._vinMotionInitBoundV360) {
     });
   });
 }
+
+
+
+// ============================================================================
+// 🛡️ VIN NOTE v3.6.1 文件與手冊管理 — Google Drive 雲端真實源＋三層儲存＋多來源自動救援引擎
+// 1. 雲端真實源：檔案本體上傳至 LVI_Note/_docs/，索引同步至 _docs/vin_doc_library_index.json
+// 2. 本機雙軌保底：localStorage 主鍵＋緊急鏡像 ＋ IndexedDB (doc_blobs 檔案倉 + doc_meta_backup 索引倉)
+// 3. 多來源自動救援：自動掃描 IndexedDB 殘留 File 物件（從 file.name/lastModified 重建歸類）與雲端 _docs 實體檔
+// 4. 墓碑機制保護：deletedDocIds / deletedDocTypes 嚴格阻擋已刪除項目於跨裝置聯集同步時復活
+// ============================================================================
+
+let _v361DocIndexSaveTimer = null;
+let _v361DocSyncPromise = null;
+
+function updateDocsSyncStatusBadgeV361(customText = null) {
+  const statusEl = document.getElementById('docs-sync-status-text');
+  if (!statusEl) return;
+  if (customText) {
+    statusEl.textContent = customText;
+    return;
+  }
+  const total = (state.docLibrary || []).length;
+  const syncedCount = (state.docLibrary || []).filter(d => d && d.driveFileId).length;
+  if (state.isSyncingDocLibrary) {
+    statusEl.textContent = '雲端同步中...';
+  } else if (state.accessToken) {
+    if (total === 0) {
+      statusEl.textContent = 'Google Drive 已連線';
+    } else if (syncedCount === total) {
+      statusEl.textContent = `雲端已同步 (${syncedCount})`;
+    } else {
+      statusEl.textContent = `雲端 ${syncedCount}/${total} · 同步中`;
+    }
+  } else {
+    statusEl.textContent = total > 0 ? `本機保底 (${total} 份・登入即同步)` : '登入 Google 啟用雲端同步';
+  }
+}
+
+async function ensureDocsFolderV361() {
+  if (!state.accessToken) return null;
+  if (!state.folderId && typeof ensureNotesFolder === 'function') {
+    await ensureNotesFolder();
+  }
+  if (!state.folderId) return null;
+  if (state.docsFolderId) return state.docsFolderId;
+
+  try {
+    const q = `'${state.folderId}' in parents and name = '${LVI_DOC_DRIVE_FOLDER_NAME}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`;
+    const res = await fetch(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name)`, {
+      headers: { Authorization: `Bearer ${state.accessToken}` }
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (data.files && data.files.length > 0) {
+        state.docsFolderId = data.files[0].id;
+        return state.docsFolderId;
+      }
+    }
+    const createRes = await fetch('https://www.googleapis.com/drive/v3/files', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${state.accessToken}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        name: LVI_DOC_DRIVE_FOLDER_NAME,
+        mimeType: 'application/vnd.google-apps.folder',
+        parents: [state.folderId]
+      })
+    });
+    if (createRes.ok) {
+      const created = await createRes.json();
+      state.docsFolderId = created.id || null;
+    }
+    return state.docsFolderId;
+  } catch (err) {
+    console.warn('ensureDocsFolderV361 error:', err);
+    return state.docsFolderId || null;
+  }
+}
+
+async function uploadSingleDocToDriveV361(docEntry, fileObjOrBlob) {
+  if (!state.accessToken || !docEntry || !fileObjOrBlob) return false;
+  if (docEntry.driveFileId) return true;
+
+  const docsFolderId = await ensureDocsFolderV361();
+  if (!docsFolderId) return false;
+
+  const boundary = '-------VinNoteDocUploadBoundary' + Math.random().toString(36).slice(2);
+  const metaDesc = JSON.stringify({
+    lviDocId: docEntry.id,
+    machine: docEntry.machine || '未分類',
+    docType: docEntry.docType || '其他文件',
+    fileLastModified: Number(docEntry.fileLastModified) || Date.now(),
+    note: docEntry.note || ''
+  });
+  const metadata = {
+    name: docEntry.fileName || 'document',
+    parents: [docsFolderId],
+    description: metaDesc
+  };
+  const mimeType = docEntry.mimeType || fileObjOrBlob.type || 'application/octet-stream';
+  const multipartBody = new Blob([
+    `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n`,
+    JSON.stringify(metadata),
+    `\r\n--${boundary}\r\nContent-Type: ${mimeType}\r\n\r\n`,
+    fileObjOrBlob,
+    `\r\n--${boundary}--`
+  ], { type: `multipart/related; boundary=${boundary}` });
+
+  const maxAttempts = 3;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      let res = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,modifiedTime,size', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${state.accessToken}`,
+          'Content-Type': `multipart/related; boundary=${boundary}`
+        },
+        body: multipartBody
+      });
+      if (res.status === 401 && typeof refreshGoogleToken === 'function') {
+        await refreshGoogleToken();
+        res = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,modifiedTime,size', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${state.accessToken}`,
+            'Content-Type': `multipart/related; boundary=${boundary}`
+          },
+          body: multipartBody
+        });
+      }
+      if (res.ok) {
+        const uploaded = await res.json();
+        if (uploaded && uploaded.id) {
+          docEntry.driveFileId = uploaded.id;
+          docEntry.cloudSynced = true;
+          docEntry.updatedAt = Date.now();
+          return true;
+        }
+      }
+      if ((res.status === 429 || res.status >= 500) && attempt < maxAttempts) {
+        await new Promise(r => setTimeout(r, attempt * 600));
+        continue;
+      }
+      return false;
+    } catch (err) {
+      if (attempt < maxAttempts) {
+        await new Promise(r => setTimeout(r, attempt * 600));
+        continue;
+      }
+      console.warn('uploadSingleDocToDriveV361 failed:', docEntry.fileName, err);
+      return false;
+    }
+  }
+  return false;
+}
+
+async function downloadDocBlobFromDriveV361(docEntry) {
+  if (!state.accessToken || !docEntry || !docEntry.driveFileId) return null;
+  try {
+    let res = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(docEntry.driveFileId)}?alt=media`, {
+      headers: { Authorization: `Bearer ${state.accessToken}` }
+    });
+    if (res.status === 401 && typeof refreshGoogleToken === 'function') {
+      await refreshGoogleToken();
+      res = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(docEntry.driveFileId)}?alt=media`, {
+        headers: { Authorization: `Bearer ${state.accessToken}` }
+      });
+    }
+    if (!res.ok) return null;
+    const rawBlob = await res.blob();
+    try {
+      return new File([rawBlob], docEntry.fileName || 'document', {
+        type: docEntry.mimeType || rawBlob.type || 'application/octet-stream',
+        lastModified: Number(docEntry.fileLastModified) || Date.now()
+      });
+    } catch (e) {
+      return rawBlob;
+    }
+  } catch (err) {
+    console.warn('downloadDocBlobFromDriveV361 error:', err);
+    return null;
+  }
+}
+
+async function saveDocLibraryIndexToDriveV361(immediate = false) {
+  if (!state.accessToken) return false;
+  if (!immediate) {
+    scheduleDocIndexCloudSaveV361();
+    return true;
+  }
+  const docsFolderId = await ensureDocsFolderV361();
+  if (!docsFolderId) return false;
+
+  const payload = JSON.stringify({
+    version: 'v3.6.1',
+    updatedAt: Date.now(),
+    docTypes: state.docTypes || DEFAULT_DOC_TYPES_V350,
+    deletedDocIds: state.deletedDocIds || [],
+    deletedDocTypes: state.deletedDocTypes || [],
+    docLibrary: (state.docLibrary || []).map(d => ({
+      id: d.id,
+      fileName: d.fileName,
+      machine: d.machine || '未分類',
+      docType: d.docType || '其他文件',
+      fileLastModified: Number(d.fileLastModified) || Date.now(),
+      archivedAt: Number(d.archivedAt) || Date.now(),
+      updatedAt: Number(d.updatedAt) || Number(d.archivedAt) || Date.now(),
+      fileSize: Number(d.fileSize) || 0,
+      mimeType: d.mimeType || '',
+      note: d.note || '',
+      driveFileId: d.driveFileId || null,
+      cloudSynced: Boolean(d.driveFileId)
+    }))
+  });
+
+  try {
+    if (!state.docIndexFileId) {
+      const q = `'${docsFolderId}' in parents and name = '${LVI_DOC_DRIVE_INDEX_NAME}' and trashed = false`;
+      const qRes = await fetch(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name)&orderBy=modifiedTime desc`, {
+        headers: { Authorization: `Bearer ${state.accessToken}` }
+      });
+      if (qRes.ok) {
+        const qData = await qRes.json();
+        if (qData.files && qData.files.length > 0) {
+          state.docIndexFileId = qData.files[0].id;
+        }
+      }
+    }
+
+    const boundary = '-------VinDocIndexBoundary9911';
+    const meta = state.docIndexFileId
+      ? { name: LVI_DOC_DRIVE_INDEX_NAME, mimeType: 'application/json' }
+      : { name: LVI_DOC_DRIVE_INDEX_NAME, mimeType: 'application/json', parents: [docsFolderId] };
+    const bodyStr = [
+      `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n`,
+      JSON.stringify(meta),
+      `\r\n--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n`,
+      payload,
+      `\r\n--${boundary}--`
+    ].join('');
+
+    const url = state.docIndexFileId
+      ? `https://www.googleapis.com/upload/drive/v3/files/${state.docIndexFileId}?uploadType=multipart`
+      : `https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart`;
+    const method = state.docIndexFileId ? 'PATCH' : 'POST';
+
+    let res = await fetch(url, {
+      method,
+      headers: {
+        Authorization: `Bearer ${state.accessToken}`,
+        'Content-Type': `multipart/related; boundary=${boundary}`
+      },
+      body: bodyStr
+    });
+    if (res.status === 404 && state.docIndexFileId) {
+      state.docIndexFileId = null;
+      return await saveDocLibraryIndexToDriveV361(true);
+    }
+    if (res.status === 401 && typeof refreshGoogleToken === 'function') {
+      await refreshGoogleToken();
+      res = await fetch(url, {
+        method,
+        headers: {
+          Authorization: `Bearer ${state.accessToken}`,
+          'Content-Type': `multipart/related; boundary=${boundary}`
+        },
+        body: bodyStr
+      });
+    }
+    if (res.ok) {
+      const saved = await res.json().catch(() => null);
+      if (saved && saved.id) state.docIndexFileId = saved.id;
+      return true;
+    }
+    return false;
+  } catch (err) {
+    console.warn('saveDocLibraryIndexToDriveV361 error:', err);
+    return false;
+  }
+}
+
+function scheduleDocIndexCloudSaveV361() {
+  if (_v361DocIndexSaveTimer) clearTimeout(_v361DocIndexSaveTimer);
+  _v361DocIndexSaveTimer = setTimeout(() => {
+    _v361DocIndexSaveTimer = null;
+    saveDocLibraryIndexToDriveV361(true).then(() => updateDocsSyncStatusBadgeV361());
+  }, 800);
+}
+
+function mergeDocLibraryListsV361(listA, listB, deletedSet) {
+  const byId = new Map();
+  const byDriveId = new Map();
+
+  const ingest = (arr) => {
+    (Array.isArray(arr) ? arr : []).forEach(raw => {
+      if (!raw || !raw.id) return;
+      if (deletedSet.has(raw.id) || (raw.driveFileId && deletedSet.has(raw.driveFileId))) return;
+
+      const existing = byId.get(raw.id) || (raw.driveFileId ? byDriveId.get(raw.driveFileId) : null);
+      if (!existing) {
+        const copy = { ...raw };
+        byId.set(copy.id, copy);
+        if (copy.driveFileId) byDriveId.set(copy.driveFileId, copy);
+      } else {
+        const oldTs = Number(existing.updatedAt || existing.archivedAt || 0);
+        const newTs = Number(raw.updatedAt || raw.archivedAt || 0);
+        const mergedDriveId = existing.driveFileId || raw.driveFileId || null;
+        const mergedHasBlob = Boolean(existing.hasBlob || raw.hasBlob);
+        if (newTs >= oldTs) {
+          Object.assign(existing, raw);
+        }
+        existing.driveFileId = mergedDriveId;
+        existing.cloudSynced = Boolean(mergedDriveId);
+        existing.hasBlob = mergedHasBlob;
+        if (mergedDriveId) byDriveId.set(mergedDriveId, existing);
+      }
+    });
+  };
+
+  ingest(listA);
+  ingest(listB);
+  return Array.from(byId.values());
+}
+
+/**
+ * 🛡️ 多來源自動救援引擎：
+ * 1. 從 IndexedDB doc_meta_backup 還原可能因 localStorage 清空而消失的索引與分類
+ * 2. 掃描 IndexedDB doc_blobs 中所有殘留 File 實體，依 file.name 與 file.lastModified 自動重建歸檔項目
+ */
+async function recoverDocLibraryFromLocalAndIDBV361() {
+  let recoveredMetaCount = 0;
+  let recoveredBlobCount = 0;
+
+  try {
+    loadDocLibraryFromLocal();
+    const idbMeta = await getDocMetaSnapshotFromIDBV361();
+
+    if (idbMeta && typeof idbMeta === 'object') {
+      if (Array.isArray(idbMeta.deletedDocIds)) {
+        state.deletedDocIds = Array.from(new Set([...(state.deletedDocIds || []), ...idbMeta.deletedDocIds]));
+      }
+      if (Array.isArray(idbMeta.deletedDocTypes)) {
+        state.deletedDocTypes = Array.from(new Set([...(state.deletedDocTypes || []), ...idbMeta.deletedDocTypes]));
+      }
+      const delTypeSet = new Set(state.deletedDocTypes || []);
+      if (Array.isArray(idbMeta.docTypes) && idbMeta.docTypes.length > 0) {
+        const mergedTypes = Array.from(new Set([...(state.docTypes || []), ...idbMeta.docTypes]))
+          .filter(t => t === '其他文件' || !delTypeSet.has(t));
+        if (!mergedTypes.includes('其他文件')) mergedTypes.push('其他文件');
+        state.docTypes = mergedTypes;
+      }
+      if (Array.isArray(idbMeta.docLibrary) && idbMeta.docLibrary.length > 0) {
+        const beforeLen = (state.docLibrary || []).length;
+        const deletedSet = new Set(state.deletedDocIds || []);
+        state.docLibrary = mergeDocLibraryListsV361(state.docLibrary, idbMeta.docLibrary, deletedSet);
+        recoveredMetaCount = Math.max(0, state.docLibrary.length - beforeLen);
+      }
+    }
+
+    // 掃描 IndexedDB doc_blobs 實體檔案，搶救任何孤兒檔案（即使 localStorage 全部歸零也能從 File 物件讀回檔名與修改日期）
+    const allBlobs = await listAllDocBlobsFromIDBV361();
+    const deletedSet = new Set(state.deletedDocIds || []);
+    const existingIds = new Set((state.docLibrary || []).map(d => d.id));
+
+    for (const item of allBlobs) {
+      if (!item || !item.id || !item.blob) continue;
+      if (deletedSet.has(item.id)) continue;
+      if (existingIds.has(item.id)) {
+        const ref = state.docLibrary.find(d => d.id === item.id);
+        if (ref) ref.hasBlob = true;
+        continue;
+      }
+      const blob = item.blob;
+      const inferredName = (blob && typeof blob.name === 'string' && blob.name.trim())
+        ? blob.name.trim()
+        : `已救援文件_${item.id.slice(-6)}`;
+      const inferredLastMod = (blob && Number(blob.lastModified) > 0) ? Number(blob.lastModified) : Date.now();
+      const parsed = parseDocumentFilenameForArchive({
+        name: inferredName,
+        lastModified: inferredLastMod,
+        size: blob.size || 0,
+        type: blob.type || ''
+      }, inferredLastMod);
+
+      state.docLibrary.push({
+        id: item.id,
+        fileName: parsed.fileName,
+        machine: parsed.machine || '未分類',
+        docType: parsed.docType || '其他文件',
+        fileLastModified: parsed.fileLastModified,
+        archivedAt: Date.now(),
+        updatedAt: Date.now(),
+        fileSize: blob.size || 0,
+        mimeType: blob.type || '',
+        note: '自本機 IndexedDB 自動救援還原',
+        hasBlob: true,
+        driveFileId: null,
+        cloudSynced: false
+      });
+      existingIds.add(item.id);
+      recoveredBlobCount++;
+    }
+
+    if (recoveredMetaCount > 0 || recoveredBlobCount > 0) {
+      saveDocLibraryToLocal({ skipCloudPush: true });
+      renderDocsView();
+    }
+  } catch (err) {
+    console.warn('recoverDocLibraryFromLocalAndIDBV361 error:', err);
+  }
+
+  return {
+    recoveredMetaCount,
+    recoveredBlobCount,
+    totalLocalDocs: (state.docLibrary || []).length
+  };
+}
+
+/**
+ * ☁️ 完整雙向雲端同步引擎（Google Drive LVI_Note/_docs 為唯一真實源）
+ */
+async function syncDocLibraryWithDriveV361(showFeedback = false) {
+  if (_v361DocSyncPromise) return await _v361DocSyncPromise;
+
+  _v361DocSyncPromise = (async () => {
+    state.isSyncingDocLibrary = true;
+    updateDocsSyncStatusBadgeV361('雲端同步與救援中...');
+
+    let localRescue = { recoveredMetaCount: 0, recoveredBlobCount: 0 };
+    let cloudRecoveredCount = 0;
+    let uploadedCount = 0;
+
+    try {
+      // 1. 先執行本機 IndexedDB 與雙軌鏡像救援
+      localRescue = await recoverDocLibraryFromLocalAndIDBV361();
+
+      if (!state.accessToken) {
+        updateDocsSyncStatusBadgeV361();
+        if (showFeedback && typeof showToast === 'function') {
+          const rescued = localRescue.recoveredMetaCount + localRescue.recoveredBlobCount;
+          if (rescued > 0) {
+            showToast(`🛟 已從本機 IndexedDB 救回 ${rescued} 份文件！請登入 Google 以同步備份至雲端`, 4500);
+          } else {
+            showToast(`ℹ️ 本機目前掃描到 ${(state.docLibrary || []).length} 份文件（請登入 Google 以從雲端還原其他裝置之檔案）`, 4000);
+          }
+        }
+        return { ...localRescue, cloudRecoveredCount, uploadedCount, total: (state.docLibrary || []).length };
+      }
+
+      const docsFolderId = await ensureDocsFolderV361();
+      if (!docsFolderId) {
+        return { ...localRescue, cloudRecoveredCount, uploadedCount, total: (state.docLibrary || []).length };
+      }
+
+      // 2. 列出 _docs 資料夾內所有檔案（含索引檔與實體文件本體）
+      const q = `'${docsFolderId}' in parents and trashed = false`;
+      const listRes = await fetch(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name,mimeType,size,modifiedTime,description)&pageSize=500`, {
+        headers: { Authorization: `Bearer ${state.accessToken}` }
+      });
+
+      let cloudFiles = [];
+      if (listRes.ok) {
+        const listData = await listRes.json();
+        cloudFiles = Array.isArray(listData.files) ? listData.files : [];
+      }
+
+      // 3. 讀取雲端索引檔 vin_doc_library_index.json
+      const indexFileMeta = cloudFiles.find(f => f.name === LVI_DOC_DRIVE_INDEX_NAME);
+      let cloudIndexObj = null;
+      if (indexFileMeta && indexFileMeta.id) {
+        state.docIndexFileId = indexFileMeta.id;
+        try {
+          const idxRes = await fetch(`https://www.googleapis.com/drive/v3/files/${indexFileMeta.id}?alt=media`, {
+            headers: { Authorization: `Bearer ${state.accessToken}` }
+          });
+          if (idxRes.ok) {
+            cloudIndexObj = await idxRes.json();
+          }
+        } catch (e) {
+          console.warn('讀取雲端文件索引略過:', e);
+        }
+      }
+
+      // 4. 聯集合併墓碑、種類與索引清單
+      if (cloudIndexObj && typeof cloudIndexObj === 'object') {
+        if (Array.isArray(cloudIndexObj.deletedDocIds)) {
+          state.deletedDocIds = Array.from(new Set([...(state.deletedDocIds || []), ...cloudIndexObj.deletedDocIds]));
+        }
+        if (Array.isArray(cloudIndexObj.deletedDocTypes)) {
+          state.deletedDocTypes = Array.from(new Set([...(state.deletedDocTypes || []), ...cloudIndexObj.deletedDocTypes]));
+        }
+        const delTypeSet = new Set(state.deletedDocTypes || []);
+        if (Array.isArray(cloudIndexObj.docTypes) && cloudIndexObj.docTypes.length > 0) {
+          const mergedTypes = Array.from(new Set([...cloudIndexObj.docTypes, ...(state.docTypes || [])]))
+            .filter(t => t === '其他文件' || !delTypeSet.has(t));
+          if (!mergedTypes.includes('其他文件')) mergedTypes.push('其他文件');
+          state.docTypes = mergedTypes;
+        }
+      }
+
+      const deletedSet = new Set(state.deletedDocIds || []);
+      const beforeCloudMerge = (state.docLibrary || []).length;
+      const cloudIndexDocs = (cloudIndexObj && Array.isArray(cloudIndexObj.docLibrary)) ? cloudIndexObj.docLibrary : [];
+      state.docLibrary = mergeDocLibraryListsV361(state.docLibrary, cloudIndexDocs, deletedSet);
+
+      // 5. 從雲端 _docs 實體檔補救任何尚未列在索引中的雲端文件
+      const knownDriveIds = new Set((state.docLibrary || []).map(d => d.driveFileId).filter(Boolean));
+      for (const cf of cloudFiles) {
+        if (!cf || !cf.id || cf.name === LVI_DOC_DRIVE_INDEX_NAME) continue;
+        if (cf.mimeType === 'application/vnd.google-apps.folder') continue;
+        if (deletedSet.has(cf.id) || knownDriveIds.has(cf.id)) continue;
+
+        const descMeta = safeJsonParse(cf.description || '', null);
+        if (descMeta && descMeta.lviDocId && deletedSet.has(descMeta.lviDocId)) continue;
+
+        const lastModMs = (descMeta && Number(descMeta.fileLastModified) > 0)
+          ? Number(descMeta.fileLastModified)
+          : (new Date(cf.modifiedTime || Date.now()).getTime() || Date.now());
+        const parsed = parseDocumentFilenameForArchive({
+          name: cf.name,
+          lastModified: lastModMs,
+          size: Number(cf.size) || 0,
+          type: cf.mimeType || ''
+        }, lastModMs);
+
+        state.docLibrary.push({
+          id: (descMeta && descMeta.lviDocId) ? descMeta.lviDocId : ('doc_drive_' + cf.id),
+          fileName: cf.name,
+          machine: (descMeta && descMeta.machine) ? descMeta.machine : (parsed.machine || '未分類'),
+          docType: (descMeta && descMeta.docType) ? descMeta.docType : (parsed.docType || '其他文件'),
+          fileLastModified: lastModMs,
+          archivedAt: Date.now(),
+          updatedAt: Date.now(),
+          fileSize: Number(cf.size) || 0,
+          mimeType: cf.mimeType || '',
+          note: (descMeta && descMeta.note) ? descMeta.note : '',
+          hasBlob: false,
+          driveFileId: cf.id,
+          cloudSynced: true
+        });
+        knownDriveIds.add(cf.id);
+      }
+
+      cloudRecoveredCount = Math.max(0, state.docLibrary.length - beforeCloudMerge);
+
+      // 6. 將尚未上傳雲端的本機文件（有 IndexedDB Blob 但無 driveFileId）自動補傳至 Google Drive
+      for (const doc of state.docLibrary) {
+        if (!doc || doc.driveFileId) continue;
+        const localBlob = await getDocBlobFromIDB(doc.id);
+        if (localBlob) {
+          const ok = await uploadSingleDocToDriveV361(doc, localBlob);
+          if (ok) uploadedCount++;
+        }
+      }
+
+      // 7. 回寫最新索引至 Google Drive 與本機雙軌快取
+      await saveDocLibraryIndexToDriveV361(true);
+      saveDocLibraryToLocal({ skipCloudPush: true });
+      renderDocsView();
+
+      if (showFeedback && typeof showToast === 'function') {
+        const localRescued = localRescue.recoveredMetaCount + localRescue.recoveredBlobCount;
+        const parts = [];
+        if (localRescued > 0) parts.push(`本機救回 ${localRescued} 份`);
+        if (cloudRecoveredCount > 0) parts.push(`雲端還原 ${cloudRecoveredCount} 份`);
+        if (uploadedCount > 0) parts.push(`補傳雲端 ${uploadedCount} 份`);
+        if (parts.length > 0) {
+          showToast(`✅ 文件與手冊同步完成：${parts.join('、')}（共 ${state.docLibrary.length} 份）`, 4500);
+        } else {
+          showToast(`✅ Google Drive 雲端同步完成（共 ${state.docLibrary.length} 份文件皆已受雲端保護）`, 3500);
+        }
+      }
+
+      return { ...localRescue, cloudRecoveredCount, uploadedCount, total: state.docLibrary.length };
+    } catch (err) {
+      console.error('syncDocLibraryWithDriveV361 error:', err);
+      if (showFeedback && typeof showToast === 'function') {
+        showToast('⚠️ 雲端同步遇到網路波動，請稍後再點「救援／同步」重試', 3500);
+      }
+      return { ...localRescue, cloudRecoveredCount, uploadedCount, total: (state.docLibrary || []).length };
+    } finally {
+      state.isSyncingDocLibrary = false;
+      _v361DocSyncPromise = null;
+      updateDocsSyncStatusBadgeV361();
+    }
+  })();
+
+  return await _v361DocSyncPromise;
+}
+
+// 綁定「救援／同步」按鈕、開機自動救援、Google 登入同步與網路恢復補傳
+(function initDocCloudSyncAndRescueV361() {
+  const rescueBtn = document.getElementById('btn-docs-sync-rescue');
+  if (rescueBtn && !rescueBtn._boundV361) {
+    rescueBtn._boundV361 = true;
+    rescueBtn.addEventListener('click', () => {
+      syncDocLibraryWithDriveV361(true);
+    });
+  }
+
+  // 掛載至 syncWorkspaceConfigWithDrive：每次 Google 登入或手動重新整理即自動同步文件與手冊
+  if (typeof syncWorkspaceConfigWithDrive === 'function' && !window._v361DocHookedWorkspaceSync) {
+    window._v361DocHookedWorkspaceSync = true;
+    const _origSyncWsV361 = syncWorkspaceConfigWithDrive;
+    syncWorkspaceConfigWithDrive = async function(silent = false) {
+      const res = await _origSyncWsV361.apply(this, arguments);
+      try {
+        syncDocLibraryWithDriveV361(false);
+      } catch (e) {}
+      return res;
+    };
+  }
+
+  // 網路恢復連線時自動補傳尚未上雲的文件
+  if (!window._v361DocOnlineBound) {
+    window._v361DocOnlineBound = true;
+    window.addEventListener('online', () => {
+      if (state.accessToken) {
+        syncDocLibraryWithDriveV361(false);
+      }
+    });
+  }
+
+  // 開機立即靜默掃描 IndexedDB 救援任何殘留檔案本體
+  setTimeout(() => {
+    recoverDocLibraryFromLocalAndIDBV361().then((info) => {
+      if (info && (info.recoveredMetaCount > 0 || info.recoveredBlobCount > 0)) {
+        const totalRescued = info.recoveredMetaCount + info.recoveredBlobCount;
+        if (typeof showToast === 'function') {
+          showToast(`🛟 已自動自本機 IndexedDB 救回 ${totalRescued} 份文件與手冊！`, 4500);
+        }
+        if (state.accessToken) {
+          syncDocLibraryWithDriveV361(false);
+        }
+      }
+      updateDocsSyncStatusBadgeV361();
+    });
+  }, 120);
+})();
