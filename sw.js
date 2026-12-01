@@ -1,18 +1,18 @@
-// VIN NOTE Service Worker (v3.6.1)
+// VIN NOTE Service Worker (v3.6.2)
 // 支援離線快取、PWA 桌面安裝與自動清除舊版快取 (支援 Android / POCO X8 Pro & PC)
 
-const CACHE_NAME = 'lvi-note-cache-v3.6.1';
+const CACHE_NAME = 'lvi-note-cache-v3.6.2';
 const STATIC_ASSETS = [
   './',
   './index.html',
-  './app.js?v=20261201_v3.6.1',
-  './styles.css?v=20261201_v3.6.1',
-  './manifest.json?v=20261201_v3.6.1',
-  './logo.png?v=3.6.1',
-  './icon-192.png?v=3.6.1',
-  './icon-512.png?v=3.6.1',
-  './apple-touch-icon.png?v=3.6.1',
-  './favicon.ico?v=3.6.1'
+  './app.js?v=20261202_v3.6.2',
+  './styles.css?v=20261202_v3.6.2',
+  './manifest.json?v=20261202_v3.6.2',
+  './logo.png?v=3.6.2',
+  './icon-192.png?v=3.6.2',
+  './icon-512.png?v=3.6.2',
+  './apple-touch-icon.png?v=3.6.2',
+  './favicon.ico?v=3.6.2'
 ];
 
 // 1. 安裝事件：立即跳過等待並預快取最新資源
@@ -20,7 +20,7 @@ self.addEventListener('install', (event) => {
   self.skipWaiting();
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => {
-      console.log('⚡ [SW v3.6.1] 預先快取核心應用資源中...');
+      console.log('⚡ [SW v3.6.2] 預先快取核心應用資源中...');
       return cache.addAll(STATIC_ASSETS).catch(err => {
         console.warn('⚠️ [SW] 部份靜態資源快取略過:', err);
       });
@@ -35,7 +35,7 @@ self.addEventListener('activate', (event) => {
       return Promise.all(
         keys.map((key) => {
           if (key !== CACHE_NAME) {
-            console.log('🧹 [SW v3.6.1] 強制清理舊版快取:', key);
+            console.log('🧹 [SW v3.6.2] 強制清理舊版快取:', key);
             return caches.delete(key);
           }
         })

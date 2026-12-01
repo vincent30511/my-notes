@@ -1,4 +1,4 @@
-const APP_VERSION = 'v3.6.1'; // 2026.12.01 (文件與手冊重寫為 Google Drive _docs 雲端真實源＋IndexedDB 雙倉備份＋遺失資料自動救援引擎)
+const APP_VERSION = 'v3.6.2'; // 2026.12.02 (全域跨筆記檔案歸屬隔離鎖升級：根除多檔批次上傳、離線壓縮、無快取載入與靜默同步之跨筆記誤植)
 console.log('🚀 VIN NOTE ' + APP_VERSION + ' Initialized.');
 // 啟動時自動遷移歷史資料夾名稱至 LVI_Note
 if (localStorage.getItem('cloudnotes_folder_name') === 'DriveNotes') {
@@ -901,7 +901,7 @@ function bootLviAppOnce() {
     if (localStorage.getItem('lvi_just_upgraded') === APP_VERSION) {
       localStorage.removeItem('lvi_just_upgraded');
       setTimeout(() => {
-        showToast('🛟 已升級至 VIN NOTE ' + APP_VERSION + '（文件與手冊全面升級 Google Drive 雲端同步＋自動救援引擎）', 5000);
+        showToast('🛡️ 已升級至 VIN NOTE ' + APP_VERSION + '（全域跨筆記檔案歸屬鎖全面強化：多檔批次／離線／相機／靜默同步零誤植）', 5000);
       }, 600);
     }
   } catch (e) { console.warn('Version sync error:', e); }
@@ -1852,8 +1852,17 @@ async function reloadCurrentNoteContentSilently(noteId, fileMeta) {
       ADD_ATTR: ['allow', 'allowfullscreen', 'frameborder', 'scrolling', 'src', 'controls', 'width', 'height', 'class', 'preload', 'type', 'open', 'checked', 'style', 'contenteditable', 'download', 'target', 'rel', 'href', 'data-file-id', 'data-file-name', 'data-file-size', 'data-color', 'data-image-note', 'data-rotation', 'data-placeholder', 'draggable', 'xmlns', 'viewBox', 'fill', 'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'data-lucide', 'aria-hidden', 'cx', 'cy', 'r', 'x', 'y', 'rx', 'ry', 'd']
     });
 
-    if (DOM.editor && !state.isDirty) {
+    if (
+      DOM.editor &&
+      !state.isDirty &&
+      !state.isLoadingNote &&
+      !state.isSwitchingNote &&
+      state.currentNote &&
+      state.currentNote.id === noteId &&
+      (!DOM.editor.dataset.activeNoteId || DOM.editor.dataset.activeNoteId === noteId)
+    ) {
       DOM.editor.innerHTML = renderedHtml;
+      DOM.editor.dataset.activeNoteId = noteId;
       if (DOM.noteTitle && fileMeta.name) {
         DOM.noteTitle.value = fileMeta.name.replace(/\.md$/i, '');
         DOM.headerTitle.textContent = DOM.noteTitle.value;
@@ -5665,14 +5674,94 @@ function buildMediaCollapseCardHtml({ fileId, fileName, isImage, isVideo, isAudi
   `;
 }
 
+// ==========================================================================
+// 🛡️ VIN NOTE v3.6.2 全域跨筆記歸屬鎖核心引擎 (Strict Origin-Note Lock)
+// 徹底根除多檔批次上傳、離線/過期 Token 上傳、相機拍照、重試上傳、背景同步
+// 與快速切換筆記時，A 筆記檔案被誤植到 B 筆記的任何可能。
+// ==========================================================================
+function captureOriginNoteLockV362(explicitNote = null) {
+  const ref = explicitNote || state.currentNote || null;
+  const noteId = ref && ref.id ? String(ref.id) : '';
+  const tempId = ref && ref._tempId ? String(ref._tempId) : '';
+  const noteKey = noteId || tempId || '';
+  const domOwner = DOM.editor ? (DOM.editor.dataset.activeNoteId || '') : '';
+  return {
+    noteRef: ref,
+    noteId,
+    tempId,
+    noteKey,
+    domOwner,
+    selectSeq: state.selectNoteSeq || 0,
+    capturedAt: Date.now()
+  };
+}
+
+function isOriginNoteLockActiveV362(originLock) {
+  if (!originLock) return false;
+  if (state.isLoadingNote || state.isSwitchingNote) return false;
+  const cur = state.currentNote;
+  if (!cur) return false;
+
+  const curId = cur.id ? String(cur.id) : '';
+  const curTempId = cur._tempId ? String(cur._tempId) : '';
+  const curKey = curId || curTempId || '';
+
+  const origRef = originLock.noteRef || null;
+  const origId = originLock.noteId || (origRef && origRef.id ? String(origRef.id) : '');
+  const origTempId = originLock.tempId || (origRef && origRef._tempId ? String(origRef._tempId) : '');
+  const origKey = originLock.noteKey || origId || origTempId || '';
+
+  // 若起點鎖定當下沒有任何有效筆記，絕不可放行寫入後續開啟的筆記
+  if (!origKey && !origRef) return false;
+
+  const refMatch = Boolean(origRef && cur === origRef);
+  const idMatch = Boolean(origId && curId && origId === curId);
+  const tempMatch = Boolean(origTempId && (curTempId === origTempId || curId === origTempId));
+  const keyMatch = Boolean(origKey && curKey && origKey === curKey);
+  if (!(refMatch || idMatch || tempMatch || keyMatch)) {
+    return false;
+  }
+
+  // 嚴格驗證 DOM 歸屬鎖：DOM.editor 必須明確屬於起點筆記（含 temp_ 升格後的正式 ID）
+  const domOwner = DOM.editor ? (DOM.editor.dataset.activeNoteId || '') : '';
+  if (domOwner) {
+    const domMatchesOrigin = (
+      (origId && domOwner === origId) ||
+      (origTempId && domOwner === origTempId) ||
+      (origKey && domOwner === origKey) ||
+      (origRef && origRef.id && domOwner === String(origRef.id)) ||
+      (origRef && origRef._tempId && domOwner === String(origRef._tempId))
+    );
+    if (!domMatchesOrigin) return false;
+  } else if (state.selectNoteSeq && originLock.selectSeq && state.selectNoteSeq !== originLock.selectSeq) {
+    return false;
+  }
+
+  // 嚴禁將任何檔案卡片插進載入骨架屏
+  if (DOM.editor && typeof isSkeletonOrCorruptedContent === 'function' && isSkeletonOrCorruptedContent(DOM.editor.innerHTML)) {
+    return false;
+  }
+
+  return true;
+}
+
+function consumePickerOriginLockV362() {
+  const lock = state._pickerOriginLockV362 || null;
+  state._pickerOriginLockV362 = null;
+  if (lock && (lock.noteKey || lock.noteRef) && (Date.now() - (lock.capturedAt || 0) < 5 * 60 * 1000)) {
+    return lock;
+  }
+  return captureOriginNoteLockV362();
+}
+
 // ----------------- 媒體上傳與就地實體嵌入 -----------------
-async function uploadMediaFile(file) {
+async function uploadMediaFile(file, explicitOrigin = null) {
   // 直接委派給統一的 720P 壓縮與上傳引擎，確保相機拍照、媒體上傳與檔案上傳 100% 行為一致
-  return await uploadGenericFile(file);
+  return await uploadGenericFile(file, explicitOrigin);
 }
 
 // ----------------- 📎 通用檔案與相機/圖影 720P 壓縮上傳引擎 -----------------
-async function uploadGenericFile(file) {
+async function uploadGenericFile(file, explicitOrigin = null) {
   if (!state.accessToken) {
     showToast('請先登入 Google 帳號以啟用檔案與媒體雲端上傳');
     return;
@@ -5684,21 +5773,13 @@ async function uploadGenericFile(file) {
   const isVideo = (file.type && file.type.startsWith('video/')) || /\.(mp4|webm|ogg|mov|avi|mkv)$/i.test(file.name);
   const isAudio = (file.type && file.type.startsWith('audio/')) || /\.(mp3|wav|aac|m4a|flac|ogg)$/i.test(file.name);
 
-  // 🛡️ v3.5.4 跨筆記隔離鎖：在任何 await（壓縮或網路上傳）之前先鎖定起點筆記 ID
-  const originNoteRef = state.currentNote || null;
-  const originNoteKey = originNoteRef ? (originNoteRef.id || originNoteRef._tempId || '') : '';
-  const isStillOnOriginNote = () => {
-    const cur = state.currentNote;
-    const curKey = cur ? (cur.id || cur._tempId || '') : '';
-    if (!originNoteKey) return true;
-    const keyMatch = (curKey === originNoteKey) || (originNoteRef && cur === originNoteRef) || (originNoteRef && originNoteRef.id && curKey === originNoteRef.id);
-    if (!keyMatch) return false;
-    const domOwner = DOM.editor ? (DOM.editor.dataset.activeNoteId || '') : '';
-    if (domOwner && curKey && domOwner !== curKey && !(originNoteRef && originNoteRef._tempId && domOwner === originNoteRef._tempId)) {
-      return false;
-    }
-    return true;
-  };
+  // 🛡️ v3.6.2 全域跨筆記隔離鎖：優先沿用批次／選檔器／相機鎖定之起點筆記，否則在任何 await 之前立即鎖定
+  const originLock = (explicitOrigin && (explicitOrigin.noteKey || explicitOrigin.noteRef))
+    ? explicitOrigin
+    : captureOriginNoteLockV362();
+  const originNoteRef = originLock.noteRef || null;
+  const originNoteKey = originLock.noteKey || (originNoteRef ? (originNoteRef.id || originNoteRef._tempId || '') : '');
+  const isStillOnOriginNote = () => isOriginNoteLockActiveV362(originLock);
 
   state.activeUploadCount = (state.activeUploadCount || 0) + 1;
   acquireWakeLock();
@@ -5933,11 +6014,11 @@ async function uploadGenericFile(file) {
       `;
     };
 
-    // 🛡️ v3.5.4 核心修復：若上傳期間使用者已切換至其他筆記（例如從筆記 A 切換到筆記 B），
+    // 🛡️ v3.6.2 核心修復：若上傳期間使用者已切換至其他筆記（例如從筆記 A 切換到筆記 B），
     // 絕對禁止動到目前畫面上的 DOM.editor（筆記 B），改以背景原子寫回原筆記 A！
     if (!isStillOnOriginNote()) {
       const bgCardHtml = buildFinalCardHtmlV354();
-      routeCompletedMediaToOriginNoteV354(originNoteKey, originNoteRef, placeholderId, bgCardHtml, fileName);
+      routeCompletedMediaToOriginNoteV354(originLock, originNoteRef, placeholderId, bgCardHtml, fileName);
       if (localBlobUrl) {
         try { URL.revokeObjectURL(localBlobUrl); } catch (e) {}
       }
@@ -5965,17 +6046,17 @@ async function uploadGenericFile(file) {
         }
         imgEl.setAttribute('data-cloud-src', directSrc);
         imgEl.removeAttribute('onclick');
-        // 預載入雲端縮圖：僅當雲端縮圖真正產生且 naturalWidth > 0 時才替換，若雲端縮圖尚未產生 (onerror) 則保留清晰的本地 Base64 絕不破圖！
+        // 預載入雲端縮圖：僅當雲端縮圖真正產生且節點仍在原筆記 DOM 中才替換，若尚未產生則保留清晰本地 Base64 絕不破圖！
         const preloadImg = new Image();
         preloadImg.onload = () => {
-          if (preloadImg.naturalWidth > 0) {
+          if (preloadImg.naturalWidth > 0 && imgEl.isConnected && DOM.editor && DOM.editor.contains(imgEl) && isStillOnOriginNote()) {
             imgEl.src = directSrc;
             imgEl.removeAttribute('data-cloud-src');
             if (localBlobUrl) URL.revokeObjectURL(localBlobUrl);
           }
         };
         preloadImg.onerror = () => {
-          if (localPermanentDataUrl) {
+          if (localPermanentDataUrl && imgEl.isConnected && DOM.editor && DOM.editor.contains(imgEl)) {
             imgEl.src = localPermanentDataUrl;
           }
           imgEl.removeAttribute('data-cloud-src');
@@ -5987,54 +6068,20 @@ async function uploadGenericFile(file) {
       const viewLink = existingEl.querySelector('a[rel*="noopener"]');
       if (viewLink) viewLink.href = previewUrl;
     } else {
-      let cardHtml = '';
-      if (isImage || isVideo || isAudio) {
-        cardHtml = buildMediaCollapseCardHtml({
-          fileId: uploadedFile.id,
-          fileName: fileName,
-          isImage: isImage,
-          isVideo: isVideo,
-          isAudio: isAudio,
-          directSrc: directSrc,
-          previewUrl: previewUrl,
-          previewEmbedUrl: previewEmbedUrl,
-          downloadUrl: downloadUrl
-        });
-      } else {
-        cardHtml = `
-          <div class="notion-file-attachment notion-draggable-block my-2.5 p-3 rounded-xl border border-gray-200 dark:border-notion-borderDark bg-gray-50/70 dark:bg-notion-darker/70 flex items-center justify-between gap-3 group hover:border-emerald-400 dark:hover:border-emerald-600 transition" contenteditable="false" draggable="true" data-file-id="${uploadedFile.id}" data-file-name="${escapeHtml(fileName)}" data-file-size="${finalSizeDisplay}">
-            <div class="flex items-center gap-2.5 min-w-0 flex-1">
-              <span class="drag-handle cursor-grab active:cursor-grabbing text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 shrink-0" title="拖動改變位置"><i data-lucide="grip-vertical" class="w-3.5 h-3.5"></i></span>
-              <div class="w-9 h-9 rounded-lg ${badgeColor} flex items-center justify-center shrink-0">
-                <i data-lucide="${iconName}" class="w-5 h-5"></i>
-              </div>
-              <div class="min-w-0 flex-1">
-                <div class="text-xs sm:text-sm font-semibold text-gray-800 dark:text-gray-100 truncate">${escapeHtml(fileName)}</div>
-                <div class="text-[11px] text-gray-400 flex items-center gap-2 mt-0.5">
-                  <span>${finalSizeDisplay}</span>
-                  <span>•</span>
-                  <span class="text-emerald-600 dark:text-emerald-400 font-medium">已同步至雲端</span>
-                </div>
-              </div>
-            </div>
-            <div class="flex items-center gap-1.5 shrink-0">
-              <a href="${downloadUrl}" target="_blank" download="${escapeHtml(fileName)}" class="px-2.5 py-1 text-xs rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 font-medium flex items-center gap-1 transition shadow-2xs" title="下載此檔案">
-                <i data-lucide="download" class="w-3.5 h-3.5"></i>
-                <span>下載</span>
-              </a>
-              <a href="${previewUrl}" target="_blank" rel="noopener noreferrer" class="p-1.5 rounded-lg text-gray-400 hover:text-blue-500 hover:bg-gray-100 dark:hover:bg-gray-800 transition" title="在 Google 雲端檢視">
-                <i data-lucide="external-link" class="w-4 h-4"></i>
-              </a>
-              <button type="button" class="file-attachment-delete-btn px-2 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800 hover:bg-rose-600 hover:text-white text-xs font-bold inline-flex items-center gap-1 transition cursor-pointer" title="從筆記中刪除此檔案 (需二次確認)">
-                ${TRASH_ICON_SVG}
-                <span class="pointer-events-none">刪除</span>
-              </button>
-            </div>
-          </div>
-        `;
+      const cardHtml = buildFinalCardHtmlV354();
+
+      // 寫入 DOM 前最後一次歸屬鎖二次驗證
+      if (!isStillOnOriginNote()) {
+        routeCompletedMediaToOriginNoteV354(originLock, originNoteRef, placeholderId, cardHtml, fileName);
+        if (localBlobUrl) {
+          try { URL.revokeObjectURL(localBlobUrl); } catch (e) {}
+        }
+        updateSyncStatus('synced', '已安全同步回原筆記');
+        showToast(`✅ 「${fileName}」已安全歸檔回原筆記（不影響目前開啟的筆記）`, 3000);
+        return;
       }
 
-      if (existingEl) {
+      if (existingEl && DOM.editor && DOM.editor.contains(existingEl)) {
         existingEl.outerHTML = cardHtml;
       } else {
         insertHtmlAtCursor(cardHtml);
@@ -6050,8 +6097,10 @@ async function uploadGenericFile(file) {
       updateSyncStatus('syncing', `尚有 ${(state.activeUploadCount || 1) - 1} 個檔案上傳中...`);
     }
     showToast(`✅ 「${fileName}」已同步至雲端`, 2500);
-    saveLocalDraftImmediately();
-    triggerAutoSaveDebounce();
+    if (isStillOnOriginNote()) {
+      saveLocalDraftImmediately();
+      triggerAutoSaveDebounce();
+    }
   } catch (err) {
     console.error('上傳檔案失敗:', err);
     if ((state.activeUploadCount || 1) <= 1) {
@@ -6063,7 +6112,7 @@ async function uploadGenericFile(file) {
     if (placeholder && DOM.editor && DOM.editor.contains(placeholder)) {
       const retryKey = 'retry_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
       window._lviFailedMediaRetryMap = window._lviFailedMediaRetryMap || new Map();
-      window._lviFailedMediaRetryMap.set(retryKey, uploadTarget);
+      window._lviFailedMediaRetryMap.set(retryKey, { file: uploadTarget, originLock });
       const errBox = document.createElement('div');
       errBox.className = 'text-red-600 dark:text-red-400 text-xs p-2.5 my-2 rounded-lg border border-red-200 dark:border-red-900 bg-red-50/70 dark:bg-red-950/30 flex items-center justify-between gap-2 flex-wrap';
       errBox.setAttribute('contenteditable', 'false');
@@ -6074,11 +6123,13 @@ async function uploadGenericFile(file) {
         retryBtn.addEventListener('click', (e) => {
           e.preventDefault();
           e.stopPropagation();
-          const fToRetry = window._lviFailedMediaRetryMap && window._lviFailedMediaRetryMap.get(retryKey);
+          const retryPayload = window._lviFailedMediaRetryMap && window._lviFailedMediaRetryMap.get(retryKey);
+          const fToRetry = retryPayload && retryPayload.file ? retryPayload.file : retryPayload;
+          const retryOrigin = (retryPayload && retryPayload.originLock) ? retryPayload.originLock : originLock;
           if (fToRetry) {
             window._lviFailedMediaRetryMap.delete(retryKey);
             errBox.remove();
-            uploadGenericFile(fToRetry);
+            uploadGenericFile(fToRetry, retryOrigin);
           }
         });
       }
@@ -7084,10 +7135,11 @@ async function autoRecoverCorruptedNoteFromDriveRevisions(noteId, noteMeta, curr
 async function selectNote(noteId) {
   // 🛡️ 鐵律 1：僅當上一篇筆記「確實有使用者手動修改 (state.isDirty === true)」且「非載入骨架屏狀態 (!state.isLoadingNote)」時，才在切換前結算儲存！
   // 單純瀏覽或點選其他筆記絕對不觸發任何寫入，100% 杜絕波及其他筆記！
+  const _prevNoteKeyBeforeSwitch = state.currentNote ? (state.currentNote.id || state.currentNote._tempId || '') : '';
   if (
     !state.isUndoingOrRedoing &&
     state.currentNote &&
-    state.currentNote.id !== noteId &&
+    _prevNoteKeyBeforeSwitch !== noteId &&
     state.isDirty &&
     !state.isLoadingNote &&
     DOM.editor &&
@@ -7100,7 +7152,8 @@ async function selectNote(noteId) {
     }
   }
 
-  // 切換筆記時立即取消前一篇未觸發的防抖計時器並重置髒資料旗標
+  // 切換筆記時立即取消前一篇未觸發的防抖計時器並重置髒資料旗標，進入切換隔離期
+  state.isSwitchingNote = true;
   if (state.autoSaveTimer) {
     clearTimeout(state.autoSaveTimer);
     state.autoSaveTimer = null;
@@ -7118,7 +7171,10 @@ async function selectNote(noteId) {
   state.isDirty = false;
 
   const noteMeta = state.notes.find(n => n.id === noteId || n._tempId === noteId);
-  if (!noteMeta) return;
+  if (!noteMeta) {
+    state.isSwitchingNote = false;
+    return;
+  }
 
   const mySelectSeq = (state.selectNoteSeq = (state.selectNoteSeq || 0) + 1);
   const selectStartMutationSeq = state.editorMutationSeq || 0;
@@ -7167,19 +7223,24 @@ async function selectNote(noteId) {
       !isSkeletonOrCorruptedContent(localDraft.html)
     );
 
-    if (DOM.editor) {
-      DOM.editor.dataset.activeNoteId = noteId;
-    }
     if (hasUnsyncedDraft) {
       DOM.editor.innerHTML = localDraft.html;
       if (localDraft.title && !localDraft.title.startsWith('未命名隨手筆記')) {
         DOM.noteTitle.value = localDraft.title;
         DOM.headerTitle.textContent = localDraft.title;
       }
+      if (DOM.editor) {
+        DOM.editor.dataset.activeNoteId = noteId;
+      }
+      state.isSwitchingNote = false;
       showToast('⚡ 已為您自動救回上次未上傳之草稿！', 3500);
       triggerAutoSaveDebounce();
     } else {
       DOM.editor.innerHTML = noteMeta._cachedHtml || (window.marked ? window.marked.parse(noteMeta._cachedBody) : noteMeta._cachedBody);
+      if (DOM.editor) {
+        DOM.editor.dataset.activeNoteId = noteId;
+      }
+      state.isSwitchingNote = false;
     }
 
     try { enhanceAllEditorBlocks(DOM.editor); } catch (e) { console.warn(e); }
@@ -7237,12 +7298,17 @@ async function selectNote(noteId) {
   // 若為本地新建尚未取得正式雲端 ID 的筆記，直接結束載入
   if (!state.accessToken || isLocalOrTempNoteId(noteId)) {
     state.isLoadingNote = false;
+    state.isSwitchingNote = false;
+    if (DOM.editor && state.currentNote && (state.currentNote.id === noteId || state.currentNote._tempId === noteId)) {
+      DOM.editor.dataset.activeNoteId = noteId;
+    }
     return;
   }
 
   // 若已有快取且該筆記正在背景上傳佇列中，不發動舊雲端讀取以免覆蓋
   if (hasCache && isNoteDirtyOrQueued(noteId)) {
     state.isLoadingNote = false;
+    state.isSwitchingNote = false;
     return;
   }
 
@@ -7333,6 +7399,8 @@ async function selectNote(noteId) {
 
     if (hasUnsyncedDraft) {
       DOM.editor.innerHTML = localDraft.html;
+      if (DOM.editor) DOM.editor.dataset.activeNoteId = noteId;
+      state.isSwitchingNote = false;
       if (localDraft.title && !localDraft.title.startsWith('未命名隨手筆記')) {
         DOM.noteTitle.value = localDraft.title;
         DOM.headerTitle.textContent = localDraft.title;
@@ -7350,6 +7418,8 @@ async function selectNote(noteId) {
       triggerAutoSaveDebounce();
     } else if (!hasCache || DOM.editor.innerHTML !== renderedHtml) {
       DOM.editor.innerHTML = renderedHtml;
+      if (DOM.editor) DOM.editor.dataset.activeNoteId = noteId;
+      state.isSwitchingNote = false;
       try { enhanceAllEditorBlocks(DOM.editor); } catch (e) {}
       try { updateToggleAllMediaBtnUI(true); } catch (e) {}
       try { attachCodeCopyButtons(); } catch (e) {}
@@ -7359,8 +7429,15 @@ async function selectNote(noteId) {
       DOM.editor.classList.remove('note-open-animate');
       void DOM.editor.offsetWidth;
       DOM.editor.classList.add('note-open-animate');
+    } else {
+      if (DOM.editor) DOM.editor.dataset.activeNoteId = noteId;
+      state.isSwitchingNote = false;
     }
 
+    if (DOM.editor) {
+      DOM.editor.dataset.activeNoteId = noteId;
+    }
+    state.isSwitchingNote = false;
     state.titleBeforeEdit = DOM.noteTitle.value;
     state.editorSnapshotBeforeEdit = DOM.editor.innerHTML;
     state.snapshotNoteId = noteId;
@@ -7374,6 +7451,7 @@ async function selectNote(noteId) {
     }
   } catch (e) {
     state.isLoadingNote = false;
+    state.isSwitchingNote = false;
     console.error('讀取筆記失敗:', e);
     if (!hasCache && state.selectNoteSeq === mySelectSeq) {
       DOM.editor.innerHTML = `<div class="p-8 text-center max-w-md mx-auto my-12 bg-rose-50/50 dark:bg-rose-950/20 border border-rose-200 dark:border-rose-900/50 rounded-2xl shadow-xs" contenteditable="false">
@@ -7478,7 +7556,7 @@ function pruneOldSyncedDrafts() {
 }
 
 function saveLocalDraftImmediately() {
-  if (!state.currentNote || state.isLoadingNote) return;
+  if (!state.currentNote || state.isLoadingNote || state.isSwitchingNote) return;
   if (DOM.editor && !isEditorContentSafeToSave(DOM.editor.innerHTML)) return;
   if (!state.currentNote.id && !state.currentNote._tempId) {
     state.currentNote._tempId = 'temp_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
@@ -7758,7 +7836,7 @@ function isNoteDirtyOrQueued(noteId) {
  * 立即更新 state.notes 記憶體快取、搜尋索引與 localStorage，完全不需等待網路！
  */
 function captureCurrentNoteAtomicSnapshot() {
-  if (!state.currentNote || !DOM.editor || state.isLoadingNote) return null;
+  if (!state.currentNote || !DOM.editor || state.isLoadingNote || state.isSwitchingNote) return null;
   if (!isEditorContentSafeToSave(DOM.editor.innerHTML)) return null;
   if (!state.currentNote.id && !state.currentNote._tempId) {
     state.currentNote._tempId = 'temp_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
@@ -10200,7 +10278,9 @@ async function executeSpaceAi(customPrompt = null) {
   }
 
   showToast('Gemini 3.8 正在為您撰寫內容...', 4000);
-  const loadingHtml = `<div id="space_ai_loading" class="p-3 my-2 border border-purple-200 dark:border-purple-900 rounded-lg text-xs text-purple-600 dark:text-purple-400 flex items-center gap-2 animate-pulse"><i data-lucide="loader" class="w-4 h-4 animate-spin"></i> AI 正在撰寫：${escapeHtml(prompt)}...</div>`;
+  const spaceAiOriginLock = captureOriginNoteLockV362();
+  const loadingId = 'space_ai_loading_' + Date.now();
+  const loadingHtml = `<div id="${loadingId}" data-pending-upload="true" class="p-3 my-2 border border-purple-200 dark:border-purple-900 rounded-lg text-xs text-purple-600 dark:text-purple-400 flex items-center gap-2 animate-pulse"><i data-lucide="loader" class="w-4 h-4 animate-spin"></i> AI 正在撰寫：${escapeHtml(prompt)}...</div>`;
   insertHtmlAtCursor(loadingHtml);
   initLucide();
 
@@ -10219,8 +10299,14 @@ async function executeSpaceAi(customPrompt = null) {
     const replyText = data.candidates?.[0]?.content?.parts?.[0]?.text || '（無內容）';
     const parsedHtml = window.marked ? window.marked.parse(replyText) : replyText;
 
-    const loader = document.getElementById('space_ai_loading');
-    if (loader) {
+    if (!isOriginNoteLockActiveV362(spaceAiOriginLock)) {
+      routeCompletedMediaToOriginNoteV354(spaceAiOriginLock, spaceAiOriginLock.noteRef, loadingId, parsedHtml + '<p><br></p>', 'AI 撰寫內容');
+      showToast('✅ AI 內容已安全歸檔回原筆記！');
+      return;
+    }
+
+    const loader = document.getElementById(loadingId);
+    if (loader && DOM.editor && DOM.editor.contains(loader)) {
       loader.outerHTML = parsedHtml + '<p><br></p>';
     } else {
       insertHtmlAtCursor(parsedHtml + '<p><br></p>');
@@ -10230,8 +10316,8 @@ async function executeSpaceAi(customPrompt = null) {
     triggerAutoSaveDebounce();
   } catch(err) {
     console.error('Space AI 錯誤:', err);
-    const loader = document.getElementById('space_ai_loading');
-    if (loader) loader.outerHTML = `<div class="text-rose-500 text-xs">⚠️ AI 撰寫失敗：${escapeHtml(err.message)}</div>`;
+    const loader = isOriginNoteLockActiveV362(spaceAiOriginLock) ? document.getElementById(loadingId) : null;
+    if (loader && DOM.editor && DOM.editor.contains(loader)) loader.outerHTML = `<div class="text-rose-500 text-xs">⚠️ AI 撰寫失敗：${escapeHtml(err.message)}</div>`;
   }
 }
 
@@ -17432,20 +17518,22 @@ function bindEvents() {
 
 
 
-  // 📷 專屬相機直接拍攝上傳 (防閃退保護)
+  // 📷 專屬相機直接拍攝上傳 (防閃退保護 + v3.6.2 批次歸屬鎖)
   if (DOM.cameraCaptureInput) {
     DOM.cameraCaptureInput.addEventListener('change', async (e) => {
-      const files = Array.from(e.target.files);
-      if (files.length === 0) return;
-      for (const f of files) {
-        await uploadMediaFile(f);
-      }
+      const files = Array.from(e.target.files || []);
       DOM.cameraCaptureInput.value = '';
+      if (files.length === 0) return;
+      const batchOrigin = consumePickerOriginLockV362();
+      for (const f of files) {
+        await uploadMediaFile(f, batchOrigin);
+      }
     });
   }
 
   if (DOM.insertCameraBtn) {
     DOM.insertCameraBtn.addEventListener('click', () => {
+      state._pickerOriginLockV362 = captureOriginNoteLockV362();
       saveCameraCheckpoint();
       if (DOM.cameraCaptureInput) DOM.cameraCaptureInput.click();
     });
@@ -17453,20 +17541,23 @@ function bindEvents() {
 
   if (DOM.mbToolCamera) {
     DOM.mbToolCamera.addEventListener('click', () => {
+      state._pickerOriginLockV362 = captureOriginNoteLockV362();
       saveCameraCheckpoint();
       if (DOM.cameraCaptureInput) DOM.cameraCaptureInput.click();
     });
   }
 
-  // 媒體上傳按鈕 (相簿選擇)
+  // 媒體上傳按鈕 (相簿選擇 + v3.6.2 批次歸屬鎖)
   if (DOM.insertMediaBtn) {
     DOM.insertMediaBtn.addEventListener('click', () => {
+      state._pickerOriginLockV362 = captureOriginNoteLockV362();
       saveCameraCheckpoint();
       if (DOM.mediaUploadInput) DOM.mediaUploadInput.click();
     });
   }
   if (DOM.mbToolMedia) {
     DOM.mbToolMedia.addEventListener('click', () => {
+      state._pickerOriginLockV362 = captureOriginNoteLockV362();
       saveCameraCheckpoint();
       if (DOM.mediaUploadInput) DOM.mediaUploadInput.click();
     });
@@ -17474,23 +17565,27 @@ function bindEvents() {
 
   if (DOM.mediaUploadInput) {
     DOM.mediaUploadInput.addEventListener('change', async (e) => {
-      const files = Array.from(e.target.files);
-      for (const f of files) {
-        await uploadMediaFile(f);
-      }
+      const files = Array.from(e.target.files || []);
       DOM.mediaUploadInput.value = '';
+      if (files.length === 0) return;
+      const batchOrigin = consumePickerOriginLockV362();
+      for (const f of files) {
+        await uploadMediaFile(f, batchOrigin);
+      }
     });
   }
 
-  // 📎 檔案上傳按鈕 (支援所有格式與筆記內直接下載)
+  // 📎 檔案上傳按鈕 (支援所有格式與筆記內直接下載 + v3.6.2 批次歸屬鎖)
   if (DOM.insertFileBtn) {
     DOM.insertFileBtn.addEventListener('click', () => {
+      state._pickerOriginLockV362 = captureOriginNoteLockV362();
       saveCameraCheckpoint();
       if (DOM.genericFileUploadInput) DOM.genericFileUploadInput.click();
     });
   }
   if (DOM.mbToolFile) {
     DOM.mbToolFile.addEventListener('click', () => {
+      state._pickerOriginLockV362 = captureOriginNoteLockV362();
       saveCameraCheckpoint();
       if (DOM.genericFileUploadInput) DOM.genericFileUploadInput.click();
     });
@@ -17498,33 +17593,46 @@ function bindEvents() {
 
   if (DOM.genericFileUploadInput) {
     DOM.genericFileUploadInput.addEventListener('change', async (e) => {
-      const files = Array.from(e.target.files);
+      const files = Array.from(e.target.files || []);
       DOM.genericFileUploadInput.value = '';
-      for (const f of files) { await uploadGenericFile(f); }
+      if (files.length === 0) return;
+      const batchOrigin = consumePickerOriginLockV362();
+      for (const f of files) {
+        await uploadGenericFile(f, batchOrigin);
+      }
     });
   }
 
-  // 剪貼簿貼上圖片或任意檔案
+  // 剪貼簿貼上圖片或任意檔案（先同步收集檔案與鎖定起點筆記，避免多檔貼上中切換筆記或清單被瀏覽器清空）
   DOM.editor.addEventListener('paste', async (e) => {
     const items = (e.clipboardData || window.clipboardData).items;
-    for (const item of items) {
-      if (item.kind === 'file') {
-        const file = item.getAsFile();
-        if (file) {
-          e.preventDefault();
-          await uploadGenericFile(file);
+    const filesToUpload = [];
+    if (items) {
+      for (const item of items) {
+        if (item.kind === 'file') {
+          const file = item.getAsFile();
+          if (file) filesToUpload.push(file);
         }
+      }
+    }
+    if (filesToUpload.length > 0) {
+      e.preventDefault();
+      const batchOrigin = captureOriginNoteLockV362();
+      for (const file of filesToUpload) {
+        await uploadGenericFile(file, batchOrigin);
       }
     }
   });
 
-  // 拖曳檔案 (圖片、影片、音訊、文件)
+  // 拖曳檔案 (圖片、影片、音訊、文件：先同步複製清單並鎖定起點筆記，杜絕多檔拖放跨筆記誤植)
   DOM.editor.addEventListener('dragover', (e) => e.preventDefault());
   DOM.editor.addEventListener('drop', async (e) => {
     e.preventDefault();
-    if (e.dataTransfer && e.dataTransfer.files) {
-      for (const file of e.dataTransfer.files) {
-        await uploadGenericFile(file);
+    if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      const filesToUpload = Array.from(e.dataTransfer.files);
+      const batchOrigin = captureOriginNoteLockV362();
+      for (const file of filesToUpload) {
+        await uploadGenericFile(file, batchOrigin);
       }
     }
   });
@@ -19850,7 +19958,8 @@ async function startInAppCameraStream() {
 }
 
 async function openInAppCameraModal() {
-  // 拍照前先同步鎖定當前筆記狀態，雙重保障零掉字
+  // 拍照前先同步鎖定當前筆記狀態與歸屬鎖，雙重保障零掉字與零跨筆記誤植
+  inAppCameraState.originNoteLock = captureOriginNoteLockV362();
   try { commitActiveEditorStateImmediately(); } catch (e) {}
 
   try {
@@ -19912,6 +20021,7 @@ async function captureInAppPhotoFrame() {
 
   if (inAppCameraState.instantUpload) {
     const todoTarget = window._activeTodoAttachmentTarget;
+    const cameraOriginLock = inAppCameraState.originNoteLock || captureOriginNoteLockV362();
     closeInAppCameraModal();
     if (todoTarget && typeof uploadFileToTodoCardSection === 'function') {
       window._activeTodoAttachmentTarget = null;
@@ -19919,7 +20029,7 @@ async function captureInAppPhotoFrame() {
       await uploadFileToTodoCardSection(todoTarget.cardId, todoTarget.section, photoFile);
     } else {
       showToast(`📸 已拍攝「${fileName}」並插入筆記！`, 2200);
-      await uploadGenericFile(photoFile);
+      await uploadGenericFile(photoFile, cameraOriginLock);
     }
   } else {
     // 🔍 預覽確認模式：顯示剛剛拍下的 720P 照片供使用者檢視，按下「✅ 確定使用並上傳」100% 不閃退！
@@ -20028,6 +20138,7 @@ function initInAppCameraListeners() {
   if (fallbackBtn) {
     fallbackBtn.addEventListener('click', (e) => {
       e.preventDefault();
+      state._pickerOriginLockV362 = inAppCameraState.originNoteLock || captureOriginNoteLockV362();
       closeInAppCameraModal();
       if (DOM.genericFileUploadInput) DOM.genericFileUploadInput.click();
     });
@@ -20058,6 +20169,7 @@ function initInAppCameraListeners() {
       e.preventDefault();
       const fileToUpload = inAppCameraState.capturedFile;
       const todoTarget = window._activeTodoAttachmentTarget;
+      const cameraOriginLock = inAppCameraState.originNoteLock || captureOriginNoteLockV362();
       closeInAppCameraModal();
       if (fileToUpload) {
         if (todoTarget && typeof uploadFileToTodoCardSection === 'function') {
@@ -20066,7 +20178,7 @@ function initInAppCameraListeners() {
           await uploadFileToTodoCardSection(todoTarget.cardId, todoTarget.section, fileToUpload);
         } else {
           showToast(`📸 已確認照片「${fileToUpload.name}」，正在同步至雲端...`, 2200);
-          await uploadGenericFile(fileToUpload);
+          await uploadGenericFile(fileToUpload, cameraOriginLock);
         }
       }
     });
@@ -23228,19 +23340,28 @@ insertHtmlAtCursor = function(html) {
   }
 };
 
-// 支援離線/未登入狀態下亦能直接將檔案/圖片依游標規則插入筆記畫布，方便本地編輯與測試
+// 支援離線/未登入狀態下亦能直接將檔案/圖片依游標規則插入筆記畫布，並全程套用 v3.6.2 跨筆記歸屬隔離鎖
 const _origUploadGenericFileV288 = uploadGenericFile;
-uploadGenericFile = async function(file) {
+uploadGenericFile = async function(file, explicitOrigin = null) {
   if (!file) return;
+  // 🛡️ 在任何 await 之前即鎖定起點筆記（優先沿用批次／選檔器／相機鎖定之起點）
+  const originLock = (explicitOrigin && (explicitOrigin.noteKey || explicitOrigin.noteRef))
+    ? explicitOrigin
+    : captureOriginNoteLockV362();
+
   if (!state.accessToken) {
     const origSizeDisplay = formatFileSizeDisplay(file.size || 0);
     const isImage = (file.type && file.type.startsWith('image/')) || /\.(jpe?g|png|webp|heic|heif|bmp|gif|svg|ico)$/i.test(file.name);
+    let cardHtml = '';
+    let finalFileName = file.name || '檔案';
+
     if (isImage) {
       const uploadTarget = await compressImageForUpload(file);
       const localUrl = (await blobToDataUrl(uploadTarget)) || URL.createObjectURL(uploadTarget);
-      const cardHtml = buildMediaCollapseCardHtml({
+      finalFileName = uploadTarget.name || file.name;
+      cardHtml = buildMediaCollapseCardHtml({
         fileId: '',
-        fileName: uploadTarget.name || file.name,
+        fileName: finalFileName,
         isImage: true,
         isVideo: false,
         isAudio: false,
@@ -23249,10 +23370,9 @@ uploadGenericFile = async function(file) {
         previewEmbedUrl: localUrl,
         downloadUrl: localUrl
       });
-      insertHtmlAtCursor(cardHtml);
     } else {
-      const safeName = escapeHtml(file.name || '檔案');
-      const cardHtml = `
+      const safeName = escapeHtml(finalFileName);
+      cardHtml = `
         <div class="notion-file-attachment notion-draggable-block my-2.5 p-3 rounded-xl border border-gray-200 dark:border-notion-borderDark bg-gray-50/70 dark:bg-notion-darker/70 flex items-center justify-between gap-3 group transition" contenteditable="false" draggable="true" data-file-id="" data-file-name="${safeName}" data-file-size="${origSizeDisplay}">
           <div class="flex items-center gap-2.5 min-w-0 flex-1">
             <span class="drag-handle cursor-grab text-gray-400 shrink-0">⋮⋮</span>
@@ -23266,19 +23386,28 @@ uploadGenericFile = async function(file) {
           </div>
         </div>
       `;
-      insertHtmlAtCursor(cardHtml);
     }
+
+    state.uploadTargetHasCursor = false;
+    state.uploadTargetRange = null;
+
+    // 🛡️ 壓縮或讀檔期間若已切換至另一篇筆記，絕不寫入目前畫面，改安全寫回原筆記快取與本機草稿
+    if (!isOriginNoteLockActiveV362(originLock)) {
+      routeCompletedMediaToOriginNoteV354(originLock, originLock.noteRef, '', cardHtml, finalFileName);
+      showToast(`✅ 「${finalFileName}」已安全歸檔回原筆記（離線暫存，不影響目前開啟的筆記）`, 3000);
+      return;
+    }
+
+    insertHtmlAtCursor(cardHtml);
     try { enhanceAllEditorBlocks(DOM.editor); } catch (e) {}
     saveLocalDraftImmediately();
     triggerAutoSaveDebounce();
-    state.uploadTargetHasCursor = false;
-    state.uploadTargetRange = null;
-    showToast(`✅ 已插入「${file.name}」`);
+    showToast(`✅ 已插入「${finalFileName}」`);
     return;
   }
 
   try {
-    return await _origUploadGenericFileV288(file);
+    return await _origUploadGenericFileV288(file, originLock);
   } finally {
     state.uploadTargetHasCursor = false;
     state.uploadTargetRange = null;
@@ -29965,7 +30094,7 @@ function savePersistentActionHistory() {
         snapshotPayload: dehydrateHistoryValue(rec.snapshotPayload || null, pool, poolMap)
       }));
       return JSON.stringify({
-        version: 'v3.6.1',
+        version: 'v3.6.2',
         maxSteps: PERSISTENT_MAX_STEPS,
         historyIndex: Math.max(-1, Math.min(records.length - 1, state.historyIndex - idxOffset)),
         pool,
@@ -32450,7 +32579,7 @@ savePersistentActionHistory = function() {
     }));
 
     const fullJson = JSON.stringify({
-      version: 'v3.6.1',
+      version: 'v3.6.2',
       maxSteps: PERSISTENT_MAX_STEPS,
       historyIndex: Math.max(-1, Math.min(records.length - 1, state.historyIndex)),
       pool,
@@ -32480,7 +32609,7 @@ savePersistentActionHistory = function() {
             snapshotPayload: dehydrateHistoryValue(rec.snapshotPayload || null, subPool, subMap)
           }));
           localStorage.setItem(PERSISTENT_ACTION_HISTORY_KEY, JSON.stringify({
-            version: 'v3.6.1',
+            version: 'v3.6.2',
             maxSteps: PERSISTENT_MAX_STEPS,
             historyIndex: Math.max(-1, Math.min(subRecords.length - 1, state.historyIndex - offset)),
             pool: subPool,
@@ -34861,14 +34990,32 @@ reloadCurrentNoteContentSilently = async function(noteId, fileMeta) {
       ADD_ATTR: ['allow', 'allowfullscreen', 'frameborder', 'scrolling', 'src', 'controls', 'width', 'height', 'class', 'preload', 'type', 'open', 'checked', 'style', 'contenteditable', 'download', 'target', 'rel', 'href', 'data-file-id', 'data-file-name', 'data-file-size', 'data-color', 'data-image-note', 'data-rotation', 'data-placeholder', 'draggable', 'xmlns', 'viewBox', 'fill', 'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'data-lucide', 'aria-hidden', 'cx', 'cy', 'r', 'x', 'y', 'rx', 'ry', 'd']
     });
 
+    // 🛡️ v3.6.2 跨筆記防護：下載期間若使用者已切換至別篇筆記，絕對禁止覆蓋 DOM.editor 或 state.currentNote！
+    if (
+      !state.currentNote ||
+      state.currentNote.id !== noteId ||
+      state.isLoadingNote ||
+      state.isSwitchingNote ||
+      (DOM.editor && DOM.editor.dataset.activeNoteId && DOM.editor.dataset.activeNoteId !== noteId)
+    ) {
+      return;
+    }
+
     // 若使用者游標正停在編輯器內，不直接改寫畫面，而是顯示上方微提示條讓使用者決定
     if (document.activeElement === DOM.editor || (DOM.editor && DOM.editor.contains(document.activeElement))) {
       showDeferredCloudUpdateBanner(noteId, fileMeta, renderedHtml, body, bodyMeta);
       return;
     }
 
-    if (DOM.editor && !state.isDirty && state.editorMutationSeq === seqBeforeFetch) {
+    if (
+      DOM.editor &&
+      !state.isDirty &&
+      state.editorMutationSeq === seqBeforeFetch &&
+      state.currentNote &&
+      state.currentNote.id === noteId
+    ) {
       DOM.editor.innerHTML = renderedHtml;
+      DOM.editor.dataset.activeNoteId = noteId;
       state.editorSnapshotBeforeEdit = renderedHtml;
       if (DOM.noteTitle && fileMeta && fileMeta.name) {
         DOM.noteTitle.value = fileMeta.name.replace(/\.md$/i, '');
@@ -42632,12 +42779,23 @@ function cancelPendingLocalDraftTimerV354() {
   }
 }
 
-function routeCompletedMediaToOriginNoteV354(originNoteKey, originNoteRef, placeholderId, cardHtml, fileName) {
+function routeCompletedMediaToOriginNoteV354(originNoteKeyOrLock, originNoteRef, placeholderId, cardHtml, fileName) {
   try {
+    // 支援傳入 v3.6.2 originLock 物件或向下相容舊版字串 originNoteKey
+    const lockObj = (originNoteKeyOrLock && typeof originNoteKeyOrLock === 'object') ? originNoteKeyOrLock : null;
+    const origId = lockObj ? (lockObj.noteId || (lockObj.noteRef && lockObj.noteRef.id ? String(lockObj.noteRef.id) : '')) : '';
+    const origTempId = lockObj ? (lockObj.tempId || (lockObj.noteRef && lockObj.noteRef._tempId ? String(lockObj.noteRef._tempId) : '')) : '';
+    const originNoteKey = lockObj
+      ? (lockObj.noteKey || origId || origTempId || '')
+      : (originNoteKeyOrLock ? String(originNoteKeyOrLock) : '');
+    const effectiveOriginRef = (lockObj && lockObj.noteRef) || originNoteRef || null;
+
     const targetNote = (state.notes || []).find(n =>
+      (origId && n.id === origId) ||
+      (origTempId && (n._tempId === origTempId || n.id === origTempId)) ||
       (originNoteKey && (n.id === originNoteKey || n._tempId === originNoteKey)) ||
-      (originNoteRef && n === originNoteRef)
-    ) || originNoteRef;
+      (effectiveOriginRef && (n === effectiveOriginRef || (effectiveOriginRef.id && n.id === effectiveOriginRef.id)))
+    ) || effectiveOriginRef;
 
     if (!targetNote) {
       console.warn('⚠️ [跨筆記隔離] 找不到原筆記索引，略過背景媒體寫回:', originNoteKey);
@@ -42645,10 +42803,29 @@ function routeCompletedMediaToOriginNoteV354(originNoteKey, originNoteRef, place
     }
 
     const effectiveKey = targetNote.id || targetNote._tempId || originNoteKey;
-    const existingDraft = typeof getLocalDraft === 'function' ? getLocalDraft(effectiveKey) : null;
-    let baseHtml = (existingDraft && existingDraft.html && !isSkeletonOrCorruptedContent(existingDraft.html))
-      ? existingDraft.html
-      : (targetNote._cachedHtml || (targetNote._cachedBody ? (window.marked ? window.marked.parse(targetNote._cachedBody) : targetNote._cachedBody) : '<p><br></p>'));
+    const draftByEffective = typeof getLocalDraft === 'function' ? getLocalDraft(effectiveKey) : null;
+    const draftByTemp = (origTempId && origTempId !== effectiveKey && typeof getLocalDraft === 'function')
+      ? getLocalDraft(origTempId)
+      : null;
+    const existingDraft = (draftByEffective && draftByTemp)
+      ? ((draftByEffective.updatedAt || 0) >= (draftByTemp.updatedAt || 0) ? draftByEffective : draftByTemp)
+      : (draftByEffective || draftByTemp);
+
+    // 比較記憶體最新快取與本機草稿時間戳，永遠取最新且未損毀的版本，避免連續多檔回寫互蓋！
+    const cacheHtmlValid = targetNote._cachedHtml && !isSkeletonOrCorruptedContent(targetNote._cachedHtml);
+    const draftHtmlValid = existingDraft && existingDraft.html && !isSkeletonOrCorruptedContent(existingDraft.html);
+    let baseHtml = '<p><br></p>';
+    if (draftHtmlValid && cacheHtmlValid) {
+      const draftTs = existingDraft.updatedAt || 0;
+      const cacheTs = targetNote._localUpdatedAt || 0;
+      baseHtml = (cacheTs >= draftTs) ? targetNote._cachedHtml : existingDraft.html;
+    } else if (draftHtmlValid) {
+      baseHtml = existingDraft.html;
+    } else if (cacheHtmlValid) {
+      baseHtml = targetNote._cachedHtml;
+    } else if (targetNote._cachedBody && !isSkeletonOrCorruptedContent(targetNote._cachedBody)) {
+      baseHtml = window.marked ? window.marked.parse(targetNote._cachedBody) : targetNote._cachedBody;
+    }
 
     // 嘗試替換原筆記內的暫存佔位卡片；若切換時已被清除則安全附加於原筆記結尾
     let updatedHtml = baseHtml;
@@ -42685,7 +42862,7 @@ function routeCompletedMediaToOriginNoteV354(originNoteKey, originNoteRef, place
     targetNote.modifiedTime = nowIso;
     targetNote._localUpdatedAt = nowMs;
 
-    // 更新原筆記之本機草稿
+    // 同步更新原筆記之本機草稿（嚴格寫入原筆記鍵值，絕不碰觸目前畫面上的筆記 B）
     try {
       const draftObj = {
         noteId: effectiveKey,
@@ -42718,7 +42895,9 @@ function routeCompletedMediaToOriginNoteV354(originNoteKey, originNoteRef, place
     };
     pendingCloudSaveMap.set(bgSnap.key, bgSnap);
     saveSwrCacheSnapshot();
-    processCloudSaveQueue();
+    if (state.accessToken) {
+      processCloudSaveQueue();
+    }
     return true;
   } catch (err) {
     console.error('routeCompletedMediaToOriginNoteV354 error:', err);
@@ -43059,7 +43238,7 @@ async function saveDocLibraryIndexToDriveV361(immediate = false) {
   if (!docsFolderId) return false;
 
   const payload = JSON.stringify({
-    version: 'v3.6.1',
+    version: 'v3.6.2',
     updatedAt: Date.now(),
     docTypes: state.docTypes || DEFAULT_DOC_TYPES_V350,
     deletedDocIds: state.deletedDocIds || [],
