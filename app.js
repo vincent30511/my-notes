@@ -1,4 +1,4 @@
-const APP_VERSION = 'v3.6.2'; // 2026.12.02 (全域跨筆記檔案歸屬隔離鎖升級：根除多檔批次上傳、離線壓縮、無快取載入與靜默同步之跨筆記誤植)
+const APP_VERSION = 'v3.6.3'; // 2026.12.05 (單一活躍裝置控制權引擎：後登入接管、閒置鎖定「已轉交控制權」唯讀，按下重整取回控制權並載入最新雲端資料)
 console.log('🚀 VIN NOTE ' + APP_VERSION + ' Initialized.');
 // 啟動時自動遷移歷史資料夾名稱至 LVI_Note
 if (localStorage.getItem('cloudnotes_folder_name') === 'DriveNotes') {
@@ -901,7 +901,7 @@ function bootLviAppOnce() {
     if (localStorage.getItem('lvi_just_upgraded') === APP_VERSION) {
       localStorage.removeItem('lvi_just_upgraded');
       setTimeout(() => {
-        showToast('🛡️ 已升級至 VIN NOTE ' + APP_VERSION + '（全域跨筆記檔案歸屬鎖全面強化：多檔批次／離線／相機／靜默同步零誤植）', 5000);
+        showToast('🔒 已升級至 VIN NOTE ' + APP_VERSION + '（單一活躍裝置控制權：後登入接管，閒置設備鎖定唯讀直到按重整）', 5000);
       }, 600);
     }
   } catch (e) { console.warn('Version sync error:', e); }
@@ -1308,25 +1308,43 @@ async function onLoginSuccess(prefetchedUser = null) {
     localStorage.setItem('cloudnotes_user_email', state.user.email);
   }
 
-  // 🚀 若 SWR 快取中已有 folderId，立即平行啟動設定檔與筆記清單同步，不需序列等待！
-  if (state.folderId) {
-    ensureNotesFolder().catch(e => console.warn('背景確認資料夾:', e));
-  } else {
-    await ensureNotesFolder();
+  // 🔒 v3.6.3 單一活躍裝置控制權：後登入設備自動接管控制權（先拉取最新雲端資料，再寫入本機新 sessionLock）
+  state._isClaimingOnLoginV363 = true;
+  if (typeof createLocalSessionLockV363 === 'function') {
+    state.activeSessionLock = createLocalSessionLockV363(true);
+  }
+  if (typeof exitControlRevokedStateV363 === 'function') {
+    exitControlRevokedStateV363();
   }
 
-  await Promise.all([
-    syncWorkspaceConfigWithDrive(isSilentSwr),
-    fetchNotesList(isSilentSwr)
-  ]);
+  try {
+    // 🚀 若 SWR 快取中已有 folderId，立即平行啟動設定檔與筆記清單同步，不需序列等待！
+    if (state.folderId) {
+      ensureNotesFolder().catch(e => console.warn('背景確認資料夾:', e));
+    } else {
+      await ensureNotesFolder();
+    }
 
-  saveSwrCacheSnapshot();
-  syncGoogleTasks().catch(e => console.warn('Tasks 同步:', e));
-  syncGoogleCalendar().catch(e => console.warn('日曆同步:', e));
-  flushPendingSyncQueue().catch(e => console.warn('補傳未上傳草稿:', e));
-  updateSyncStatus('synced', '已連線');
-  if (!isSilentSwr) {
-    showToast(`✅ 歡迎回來，${state.user.name || state.user.email || '使用者'}！筆記已自 Google Drive 同步`);
+    await Promise.all([
+      syncWorkspaceConfigWithDrive(isSilentSwr),
+      fetchNotesList(isSilentSwr)
+    ]);
+
+    saveSwrCacheSnapshot();
+    syncGoogleTasks().catch(e => console.warn('Tasks 同步:', e));
+    syncGoogleCalendar().catch(e => console.warn('日曆同步:', e));
+    if (!state.controlRevoked) {
+      flushPendingSyncQueue().catch(e => console.warn('補傳未上傳草稿:', e));
+      updateSyncStatus('synced', '已連線');
+    }
+    if (!isSilentSwr && !state.controlRevoked) {
+      showToast(`✅ 歡迎回來，${state.user.name || state.user.email || '使用者'}！已取得控制權並自 Google Drive 同步完成`);
+    }
+  } finally {
+    state._isClaimingOnLoginV363 = false;
+    if (typeof startSessionControlMonitorV363 === 'function') {
+      startSessionControlMonitorV363();
+    }
   }
 }
 
@@ -18598,9 +18616,23 @@ function escapeHtml(str) {
 }
 
 
-// ----------------- 📱 多裝置前景切換與自動喚醒同步 (PC / 手機無縫自動連動) -----------------
+// ----------------- 📱 多裝置前景切換與自動喚醒同步 (v3.6.3 整合單一活躍裝置控制權守門) -----------------
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && state.accessToken && state.folderId) {
+    if (state.controlRevoked) return;
+    if (typeof checkActiveSessionControlLockV363 === 'function') {
+      checkActiveSessionControlLockV363(false).then((revoked) => {
+        if (revoked || state.controlRevoked) return;
+        const isEditing = document.activeElement === DOM.editor || (DOM.editor && DOM.editor.contains(document.activeElement));
+        if (isEditing) return;
+        const elapsed = Date.now() - (state.lastSyncTime || 0);
+        if (elapsed > 2500 && !state.isDirty && !state.isSaving) {
+          console.log('📱 頁面切換回前景，確認持有控制權後靜默檢查 Google Drive 最新更新...');
+          fullSyncWithDrive(false);
+        }
+      });
+      return;
+    }
     const isEditing = document.activeElement === DOM.editor || DOM.editor.contains(document.activeElement);
     if (isEditing) return;
 
@@ -18615,6 +18647,19 @@ document.addEventListener('visibilitychange', () => {
 
 window.addEventListener('focus', () => {
   if (state.accessToken && state.folderId) {
+    if (state.controlRevoked) return;
+    if (typeof checkActiveSessionControlLockV363 === 'function') {
+      checkActiveSessionControlLockV363(false).then((revoked) => {
+        if (revoked || state.controlRevoked) return;
+        const isEditing = document.activeElement === DOM.editor || (DOM.editor && DOM.editor.contains(document.activeElement));
+        if (isEditing) return;
+        const elapsed = Date.now() - (state.lastSyncTime || 0);
+        if (elapsed > 2500 && !state.isDirty && !state.isSaving) {
+          fullSyncWithDrive(false);
+        }
+      });
+      return;
+    }
     const isEditing = document.activeElement === DOM.editor || DOM.editor.contains(document.activeElement);
     if (isEditing) return;
 
@@ -18625,8 +18670,9 @@ window.addEventListener('focus', () => {
   }
 });
 
-// 每 60 秒定時背景自動輪詢檢查雲端變更 (確保完全靜默且不干擾使用者編輯)
+// 每 60 秒定時背景自動輪詢檢查雲端變更 (v3.6.3：若控制權已轉交則完全停止輪詢，絕不互搶)
 setInterval(() => {
+  if (state.controlRevoked) return;
   if (document.visibilityState === 'visible' && state.accessToken && state.folderId && !state.isDirty && !state.isSaving) {
     const isEditing = document.activeElement === DOM.editor || DOM.editor.contains(document.activeElement);
     if (isEditing) return;
@@ -18644,7 +18690,15 @@ window.addEventListener('unhandledrejection', (event) => {
   event.preventDefault();
 });
 
-window.addEventListener('online', () => {
+window.addEventListener('online', async () => {
+  if (state.controlRevoked) {
+    showToast('🌐 網路已恢復，但此設備控制權已轉交他機，請點擊「重整」取回控制權', 3500);
+    return;
+  }
+  if (state.accessToken && state.folderId && typeof checkActiveSessionControlLockV363 === 'function') {
+    const revoked = await checkActiveSessionControlLockV363(true);
+    if (revoked || state.controlRevoked) return;
+  }
   showToast('🌐 網路連線已恢復，自動檢查並同步最新內容');
   syncPendingLocalDrafts();
 });
@@ -21285,6 +21339,10 @@ syncWorkspaceConfigWithDrive = async function(silent = false) {
     const data = await res.json();
 
     if (data.files && data.files.length > 0) {
+      state.workspaceConfigFileId = data.files[0].id;
+      if (data.files[0].modifiedTime) {
+        state._lastKnownConfigModifiedTimeV363 = data.files[0].modifiedTime;
+      }
       const allConfigs = [];
       for (const fMeta of data.files.slice(0, 5)) {
         try {
@@ -21298,6 +21356,24 @@ syncWorkspaceConfigWithDrive = async function(silent = false) {
             }
           }
         } catch (err) {}
+      }
+
+      // 🔒 v3.6.3 單一活躍裝置控制權檢查：
+      // 若非「剛登入接管」亦非「手動按重整取回」，且雲端最新控制權已屬於其他裝置，立即鎖定唯讀並嚴禁回寫！
+      const latestCloudLock = allConfigs[0] && allConfigs[0].activeSessionLock;
+      const localSessId = typeof getLocalSessionIdV363 === 'function' ? getLocalSessionIdV363() : '';
+      const isTakingOverNow = Boolean(state._isClaimingOnLoginV363 || state._isReclaimingControlV363);
+      if (
+        !isTakingOverNow &&
+        latestCloudLock &&
+        latestCloudLock.sessionId &&
+        localSessId &&
+        latestCloudLock.sessionId !== localSessId
+      ) {
+        if (typeof enterControlRevokedStateV363 === 'function') {
+          enterControlRevokedStateV363(latestCloudLock);
+        }
+        return;
       }
 
       let mergedDeletedTodoIds = Array.isArray(state.deletedTodoIds) ? state.deletedTodoIds.slice() : [];
@@ -21389,7 +21465,12 @@ syncWorkspaceConfigWithDrive = async function(silent = false) {
       renderWorkTagSelects();
       renderFolderSelect();
       renderSidebarTags();
-      await saveWorkspaceConfigToDrive();
+      if (!state.controlRevoked || state._isReclaimingControlV363 || state._isClaimingOnLoginV363) {
+        if (typeof getOrInitLocalSessionLockV363 === 'function') {
+          state.activeSessionLock = getOrInitLocalSessionLockV363(Boolean(state._isReclaimingControlV363 || state._isClaimingOnLoginV363));
+        }
+        await saveWorkspaceConfigToDrive(true);
+      }
     } else {
       const delMach = getDeletedCategorySet('machine');
       const delCont = getDeletedCategorySet('content');
@@ -21422,6 +21503,10 @@ syncWorkspaceConfigWithDrive = async function(silent = false) {
 
 saveWorkspaceConfigToDrive = async function() {
   if (!state.accessToken || !state.folderId) return;
+  if (state.controlRevoked && !state._isReclaimingControlV363 && !state._isClaimingOnLoginV363) {
+    console.warn('🔒 [控制權鎖] 此設備已轉交控制權，已攔截 cloudnotes_workspace_config.json 寫入');
+    return;
+  }
   if (!state.hasLoadedCloudWorkspaceConfig) {
     pendingSaveConfig = true;
     return;
@@ -21434,6 +21519,7 @@ saveWorkspaceConfigToDrive = async function() {
   ensureDeletedCategoryItemsLoaded();
 
   try {
+    const activeLockPayload = state.activeSessionLock || (typeof getOrInitLocalSessionLockV363 === 'function' ? getOrInitLocalSessionLockV363(false) : null);
     const configData = JSON.stringify({
       machineModels: Array.isArray(state.machineModels) ? state.machineModels : DEFAULT_MACHINE_MODELS,
       workContents: Array.isArray(state.workContents) ? state.workContents : DEFAULT_WORK_CONTENTS,
@@ -21450,8 +21536,9 @@ saveWorkspaceConfigToDrive = async function() {
       caseNumbers: Array.isArray(state.caseNumbers) ? state.caseNumbers : DEFAULT_CASE_NUMBERS,
       caseItems: Array.isArray(state.caseItems) ? state.caseItems : [],
       deletedCaseIds: Array.isArray(state.deletedCaseIds) ? state.deletedCaseIds : [],
+      activeSessionLock: activeLockPayload,
       updatedAt: new Date().toISOString(),
-      source: 'Google Drive Cloud Truth v3.5.3'
+      source: 'Google Drive Cloud Truth v3.6.3'
     });
 
     let data = { files: [] };
@@ -21484,7 +21571,7 @@ saveWorkspaceConfigToDrive = async function() {
 
     if (data.files && data.files.length > 0) {
       for (const fMeta of data.files) {
-        await fetch(`https://www.googleapis.com/upload/drive/v3/files/${fMeta.id}?uploadType=multipart`, {
+        const patchRes = await fetch(`https://www.googleapis.com/upload/drive/v3/files/${fMeta.id}?uploadType=multipart&fields=id,modifiedTime`, {
           method: 'PATCH',
           headers: {
             Authorization: `Bearer ${state.accessToken}`,
@@ -21492,6 +21579,14 @@ saveWorkspaceConfigToDrive = async function() {
           },
           body: multipartRequestBody
         });
+        if (patchRes && patchRes.ok) {
+          try {
+            const savedMeta = await patchRes.json();
+            if (savedMeta && savedMeta.modifiedTime) {
+              state._lastKnownConfigModifiedTimeV363 = savedMeta.modifiedTime;
+            }
+          } catch (parseErr) {}
+        }
       }
     } else {
       const postMeta = { name: 'cloudnotes_workspace_config.json', mimeType: 'application/json', parents: [state.folderId] };
@@ -21504,7 +21599,7 @@ saveWorkspaceConfigToDrive = async function() {
         configData,
         closeDelimiter
       ].join('');
-      await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart', {
+      const postRes = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,modifiedTime', {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${state.accessToken}`,
@@ -21512,6 +21607,17 @@ saveWorkspaceConfigToDrive = async function() {
         },
         body: postBody
       });
+      if (postRes && postRes.ok) {
+        try {
+          const createdMeta = await postRes.json();
+          if (createdMeta && createdMeta.id) {
+            state.workspaceConfigFileId = createdMeta.id;
+          }
+          if (createdMeta && createdMeta.modifiedTime) {
+            state._lastKnownConfigModifiedTimeV363 = createdMeta.modifiedTime;
+          }
+        } catch (parseErr) {}
+      }
     }
   } catch (e) {
     console.warn('雲端設定寫入略過:', e);
@@ -30094,7 +30200,7 @@ function savePersistentActionHistory() {
         snapshotPayload: dehydrateHistoryValue(rec.snapshotPayload || null, pool, poolMap)
       }));
       return JSON.stringify({
-        version: 'v3.6.2',
+        version: 'v3.6.3',
         maxSteps: PERSISTENT_MAX_STEPS,
         historyIndex: Math.max(-1, Math.min(records.length - 1, state.historyIndex - idxOffset)),
         pool,
@@ -32579,7 +32685,7 @@ savePersistentActionHistory = function() {
     }));
 
     const fullJson = JSON.stringify({
-      version: 'v3.6.2',
+      version: 'v3.6.3',
       maxSteps: PERSISTENT_MAX_STEPS,
       historyIndex: Math.max(-1, Math.min(records.length - 1, state.historyIndex)),
       pool,
@@ -32609,7 +32715,7 @@ savePersistentActionHistory = function() {
             snapshotPayload: dehydrateHistoryValue(rec.snapshotPayload || null, subPool, subMap)
           }));
           localStorage.setItem(PERSISTENT_ACTION_HISTORY_KEY, JSON.stringify({
-            version: 'v3.6.2',
+            version: 'v3.6.3',
             maxSteps: PERSISTENT_MAX_STEPS,
             historyIndex: Math.max(-1, Math.min(subRecords.length - 1, state.historyIndex - offset)),
             pool: subPool,
@@ -42708,6 +42814,9 @@ commitActiveEditorStateImmediately = function() {
 const _origSaveWorkspaceConfigToDriveV353 = saveWorkspaceConfigToDrive;
 saveWorkspaceConfigToDrive = function(immediate = false) {
   if (!state.accessToken || !state.folderId) return Promise.resolve();
+  if (state.controlRevoked && !state._isReclaimingControlV363 && !state._isClaimingOnLoginV363) {
+    return Promise.resolve();
+  }
   if (immediate === true) {
     if (_v353WsConfigDebounceTimer) {
       clearTimeout(_v353WsConfigDebounceTimer);
@@ -42719,17 +42828,26 @@ saveWorkspaceConfigToDrive = function(immediate = false) {
   return new Promise((resolve) => {
     _v353WsConfigDebounceTimer = setTimeout(() => {
       _v353WsConfigDebounceTimer = null;
+      if (state.controlRevoked && !state._isReclaimingControlV363 && !state._isClaimingOnLoginV363) {
+        resolve();
+        return;
+      }
       _v353Idle(() => {
+        if (state.controlRevoked && !state._isReclaimingControlV363 && !state._isClaimingOnLoginV363) {
+          resolve();
+          return;
+        }
         Promise.resolve(_origSaveWorkspaceConfigToDriveV353()).then(resolve).catch(() => resolve());
       }, 1500);
     }, 1500);
   });
 };
 
-// 8. 頁面隱藏／關閉／失焦前保證所有防抖佇列立即落盤，零遺失
+// 8. 頁面隱藏／關閉／失焦前保證所有防抖佇列立即落盤，零遺失（若已轉交控制權則不回寫雲端）
 if (!window._v353UnloadFlushBound) {
   window._v353UnloadFlushBound = true;
   const _flushAllBeforeLeaveV353 = () => {
+    if (state.controlRevoked) return;
     flushLocalDraftImmediatelyV353();
     flushSwrCacheSnapshotImmediatelyV353();
     if (_v353WsConfigDebounceTimer) {
@@ -42743,9 +42861,10 @@ if (!window._v353UnloadFlushBound) {
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') _flushAllBeforeLeaveV353();
   });
-  // v3.5.6 強化：網路恢復連線時，自動補傳先前因離線或暫時失敗留存的雲端佇列快照
+  // v3.5.6 強化 + v3.6.3 控制權守門：網路恢復連線時先確認控制權未被接管，才補傳待同步筆記
   window.addEventListener('online', () => {
     try {
+      if (state.controlRevoked) return;
       const failedMap = window._lviFailedCloudSaveMapV356;
       if (failedMap && failedMap.size > 0 && state.accessToken) {
         const count = failedMap.size;
@@ -43238,7 +43357,7 @@ async function saveDocLibraryIndexToDriveV361(immediate = false) {
   if (!docsFolderId) return false;
 
   const payload = JSON.stringify({
-    version: 'v3.6.2',
+    version: 'v3.6.3',
     updatedAt: Date.now(),
     docTypes: state.docTypes || DEFAULT_DOC_TYPES_V350,
     deletedDocIds: state.deletedDocIds || [],
@@ -43682,4 +43801,524 @@ async function syncDocLibraryWithDriveV361(showFeedback = false) {
       updateDocsSyncStatusBadgeV361();
     });
   }, 120);
+})();
+
+
+// ============================================================================
+// 🔒 VIN NOTE v3.6.3 單一活躍裝置控制權引擎 (Single Active Device Control Lock)
+// 1. 後登入或按下「重整」的設備自動接管控制權（寫入最新 activeSessionLock 至雲端設定檔）
+// 2. 閒置設備於前景切換、視窗聚焦、網路恢復或 12 秒心跳巡檢偵測到 sessionId 易主時：
+//    - 零資料遺失保底：若本機有未送出草稿先存為 lvi_emergency_draft_*，絕不推上雲端覆蓋新控制者
+//    - 全面切斷雲端寫入與編輯互動，顯示「已轉交控制權」唯讀鎖定介面，徹底杜絕多裝置互搶！
+// 3. 直到使用者主動按下「重整」按鈕，才重新從 Google Drive 拉取最新雲端資料並取回控制權
+// ============================================================================
+
+const VIN_DEVICE_ID_KEY_V363 = 'vin_device_id_v363';
+const VIN_CONTROL_POLL_MS_V363 = 12000;
+
+let _vinLocalSessionIdV363 = '';
+let _vinControlMonitorTimerV363 = null;
+let _vinControlCheckInFlightV363 = null;
+let _vinLastControlCheckAtV363 = 0;
+
+function getOrCreatePersistentDeviceIdV363() {
+  try {
+    let devId = localStorage.getItem(VIN_DEVICE_ID_KEY_V363);
+    if (!devId) {
+      devId = 'dev_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
+      localStorage.setItem(VIN_DEVICE_ID_KEY_V363, devId);
+    }
+    return devId;
+  } catch (e) {
+    return 'dev_ephemeral_' + Math.random().toString(36).slice(2, 8);
+  }
+}
+
+function detectDeviceLabelV363() {
+  const ua = (navigator.userAgent || '').toLowerCase();
+  let os = '未知裝置';
+  if (ua.includes('android')) os = 'Android 手機';
+  else if (ua.includes('iphone')) os = 'iPhone';
+  else if (ua.includes('ipad')) os = 'iPad';
+  else if (ua.includes('windows')) os = 'Windows PC';
+  else if (ua.includes('mac os') || ua.includes('macintosh')) os = 'Mac 電腦';
+  else if (ua.includes('linux')) os = 'Linux 電腦';
+
+  let browser = '瀏覽器';
+  if (ua.includes('edg/')) browser = 'Edge';
+  else if (ua.includes('chrome/') && !ua.includes('edg/')) browser = 'Chrome';
+  else if (ua.includes('safari/') && !ua.includes('chrome/')) browser = 'Safari';
+  else if (ua.includes('firefox/')) browser = 'Firefox';
+
+  return `${os} (${browser})`;
+}
+
+function getLocalSessionIdV363() {
+  if (!_vinLocalSessionIdV363) {
+    _vinLocalSessionIdV363 = 'sess_' + Date.now() + '_' + Math.random().toString(36).slice(2, 10);
+  }
+  return _vinLocalSessionIdV363;
+}
+
+function createLocalSessionLockV363(rotateSessionId = false) {
+  if (rotateSessionId || !_vinLocalSessionIdV363) {
+    _vinLocalSessionIdV363 = 'sess_' + Date.now() + '_' + Math.random().toString(36).slice(2, 10);
+  }
+  const now = Date.now();
+  return {
+    sessionId: _vinLocalSessionIdV363,
+    deviceId: getOrCreatePersistentDeviceIdV363(),
+    deviceLabel: detectDeviceLabelV363(),
+    claimedAt: now,
+    claimedAtIso: new Date(now).toISOString()
+  };
+}
+
+function getOrInitLocalSessionLockV363(rotate = false) {
+  if (rotate || !state.activeSessionLock || state.activeSessionLock.sessionId !== getLocalSessionIdV363()) {
+    state.activeSessionLock = createLocalSessionLockV363(rotate);
+  }
+  return state.activeSessionLock;
+}
+
+function formatControlClaimTimeV363(lockObj) {
+  try {
+    const ts = lockObj && (lockObj.claimedAt || lockObj.claimedAtIso);
+    if (!ts) return '';
+    const d = new Date(ts);
+    if (isNaN(d.getTime())) return '';
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    const ss = String(d.getSeconds()).padStart(2, '0');
+    return `${hh}:${mm}:${ss}`;
+  } catch (e) {
+    return '';
+  }
+}
+
+function toggleEditableControlsForControlLockV363(locked) {
+  try {
+    if (DOM.editor) {
+      DOM.editor.setAttribute('contenteditable', locked ? 'false' : 'true');
+      if (locked && document.activeElement === DOM.editor) DOM.editor.blur();
+    }
+    if (DOM.noteTitle) {
+      DOM.noteTitle.readOnly = locked;
+      if (locked && document.activeElement === DOM.noteTitle) DOM.noteTitle.blur();
+    }
+
+    // 鎖定／還原筆記屬性列與視圖內互動欄位（不鎖定控制權遮罩與重整按鈕）
+    const lockScopeSelectors = [
+      '#note-machine-select',
+      '#note-content-select',
+      '#note-urgency-select',
+      '#note-status-select',
+      '#note-client-select',
+      '#note-due-date',
+      '#view-tasks-container input, #view-tasks-container textarea, #view-tasks-container select',
+      '#view-cases-container input, #view-cases-container textarea, #view-cases-container select',
+      '#view-docs-container input, #view-docs-container textarea, #view-docs-container select'
+    ];
+    document.querySelectorAll(lockScopeSelectors.join(', ')).forEach((el) => {
+      if (!el || el.closest('#vin-control-revoked-overlay') || el.closest('#vin-control-revoked-banner')) return;
+      if (locked) {
+        if (!el.hasAttribute('data-vin-prev-disabled')) {
+          el.setAttribute('data-vin-prev-disabled', el.disabled ? '1' : '0');
+        }
+        el.disabled = true;
+      } else if (el.hasAttribute('data-vin-prev-disabled')) {
+        el.disabled = el.getAttribute('data-vin-prev-disabled') === '1';
+        el.removeAttribute('data-vin-prev-disabled');
+      }
+    });
+  } catch (e) {}
+}
+
+function enterControlRevokedStateV363(cloudLock = null) {
+  const alreadyRevoked = Boolean(state.controlRevoked);
+  state.controlRevoked = true;
+  state.hasControlLock = false;
+  state.revokedByLockV363 = cloudLock || state.revokedByLockV363 || null;
+
+  // 1. 零資料遺失保底：若鎖定瞬間有未上傳修改，先存為本機緊急草稿，絕不送往雲端覆蓋新控制者！
+  let savedEmergencyBackup = false;
+  try {
+    if (state.isDirty && state.currentNote && DOM.editor && typeof isEditorContentSafeToSave === 'function' && isEditorContentSafeToSave(DOM.editor.innerHTML)) {
+      const emKey = state.currentNote.id || state.currentNote._tempId || ('unsaved_' + Date.now());
+      localStorage.setItem('lvi_emergency_draft_' + emKey, DOM.editor.innerHTML);
+      savedEmergencyBackup = true;
+    }
+  } catch (e) {}
+
+  // 2. 全面中止任何排程中的自動存檔與雲端背景上傳佇列
+  try {
+    if (state.autoSaveTimer) { clearTimeout(state.autoSaveTimer); state.autoSaveTimer = null; }
+    if (typeof autoSaveMaxTimer !== 'undefined' && autoSaveMaxTimer) { clearTimeout(autoSaveMaxTimer); autoSaveMaxTimer = null; }
+    if (typeof cancelPendingLocalDraftTimerV354 === 'function') cancelPendingLocalDraftTimerV354();
+    if (typeof _v353WsConfigDebounceTimer !== 'undefined' && _v353WsConfigDebounceTimer) {
+      clearTimeout(_v353WsConfigDebounceTimer);
+      _v353WsConfigDebounceTimer = null;
+    }
+    if (typeof pendingCloudSaveMap !== 'undefined' && pendingCloudSaveMap) pendingCloudSaveMap.clear();
+    if (window._lviFailedCloudSaveMapV356) window._lviFailedCloudSaveMapV356.clear();
+    state.isDirty = false;
+  } catch (e) {}
+
+  // 3. 套用全域唯讀鎖定樣式與控制項鎖定
+  if (document.body) document.body.classList.add('vin-control-revoked');
+  toggleEditableControlsForControlLockV363(true);
+
+  // 4. 更新鎖定介面文字與顯示「已轉交控制權」
+  const holderLabel = (cloudLock && cloudLock.deviceLabel) ? cloudLock.deviceLabel : '另一台設備';
+  const claimTimeStr = formatControlClaimTimeV363(cloudLock);
+  const holderText = claimTimeStr
+    ? `已由「${holderLabel}」於 ${claimTimeStr} 接管編輯控制權`
+    : `已由「${holderLabel}」接管編輯控制權`;
+
+  const holderEl = document.getElementById('vin-revoked-holder-info');
+  if (holderEl) holderEl.textContent = holderText;
+
+  const bannerDetailEl = document.getElementById('vin-revoked-banner-detail');
+  if (bannerDetailEl) bannerDetailEl.textContent = `${holderText}，本設備已鎖定為唯讀，請按「重整」取回控制權。`;
+
+  const backupNotice = document.getElementById('vin-revoked-backup-notice');
+  if (backupNotice) {
+    if (savedEmergencyBackup) backupNotice.classList.remove('hidden');
+    else backupNotice.classList.add('hidden');
+  }
+
+  const pillEl = document.getElementById('vin-control-revoked-pill');
+  if (pillEl) {
+    pillEl.classList.remove('hidden');
+    pillEl.classList.add('flex');
+  }
+  const bannerEl = document.getElementById('vin-control-revoked-banner');
+  if (bannerEl) bannerEl.classList.remove('hidden');
+  const overlayEl = document.getElementById('vin-control-revoked-overlay');
+  if (overlayEl && !alreadyRevoked) overlayEl.classList.remove('hidden');
+
+  if (typeof updateSyncStatus === 'function') {
+    updateSyncStatus('error', '已轉交控制權');
+  }
+  if (DOM.statAutosave) {
+    DOM.statAutosave.dataset.v353StatusKey = 'control_revoked';
+    DOM.statAutosave.innerHTML = '<span class="text-amber-500 font-semibold">🔒 已轉交控制權（唯讀鎖定中，請按重整取回）</span>';
+  }
+}
+
+function exitControlRevokedStateV363() {
+  state.controlRevoked = false;
+  state.hasControlLock = Boolean(state.accessToken);
+  state.revokedByLockV363 = null;
+
+  if (document.body) document.body.classList.remove('vin-control-revoked');
+  toggleEditableControlsForControlLockV363(false);
+
+  const pillEl = document.getElementById('vin-control-revoked-pill');
+  if (pillEl) {
+    pillEl.classList.add('hidden');
+    pillEl.classList.remove('flex');
+  }
+  const bannerEl = document.getElementById('vin-control-revoked-banner');
+  if (bannerEl) bannerEl.classList.add('hidden');
+  const overlayEl = document.getElementById('vin-control-revoked-overlay');
+  if (overlayEl) overlayEl.classList.add('hidden');
+  if (DOM.statAutosave && DOM.statAutosave.dataset.v353StatusKey === 'control_revoked') {
+    delete DOM.statAutosave.dataset.v353StatusKey;
+    DOM.statAutosave.innerHTML = '<span class="text-emerald-500 font-medium">✅ 已取得控制權並與雲端同步</span>';
+  }
+}
+
+async function checkActiveSessionControlLockV363(forceReadMedia = false) {
+  if (!state.accessToken || !state.folderId) return false;
+  if (state.controlRevoked) return true;
+  if (state._isReclaimingControlV363 || state._isClaimingOnLoginV363) return false;
+
+  const now = Date.now();
+  if (!forceReadMedia && _vinControlCheckInFlightV363) {
+    return await _vinControlCheckInFlightV363;
+  }
+  if (!forceReadMedia && (now - _vinLastControlCheckAtV363) < 80) {
+    return Boolean(state.controlRevoked);
+  }
+  _vinLastControlCheckAtV363 = now;
+
+  _vinControlCheckInFlightV363 = (async () => {
+    try {
+      let configFileId = state.workspaceConfigFileId || '';
+      let remoteModifiedTime = '';
+
+      if (!configFileId) {
+        const q = `'${state.folderId}' in parents and name = 'cloudnotes_workspace_config.json' and trashed = false`;
+        const listRes = await fetch(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name,modifiedTime)&orderBy=modifiedTime desc`, {
+          headers: { Authorization: `Bearer ${state.accessToken}` }
+        });
+        if (!listRes.ok) return false;
+        const listData = await listRes.json();
+        if (!listData || !Array.isArray(listData.files) || listData.files.length === 0) return false;
+        configFileId = listData.files[0].id;
+        remoteModifiedTime = listData.files[0].modifiedTime || '';
+        state.workspaceConfigFileId = configFileId;
+      } else if (!forceReadMedia) {
+        const metaRes = await fetch(`https://www.googleapis.com/drive/v3/files/${configFileId}?fields=id,modifiedTime`, {
+          headers: { Authorization: `Bearer ${state.accessToken}` }
+        });
+        if (!metaRes.ok) return false;
+        const metaData = await metaRes.json();
+        remoteModifiedTime = (metaData && metaData.modifiedTime) || '';
+        if (remoteModifiedTime && state._lastKnownConfigModifiedTimeV363 && remoteModifiedTime === state._lastKnownConfigModifiedTimeV363) {
+          return false;
+        }
+      }
+
+      const mediaRes = await fetch(`https://www.googleapis.com/drive/v3/files/${configFileId}?alt=media`, {
+        headers: { Authorization: `Bearer ${state.accessToken}` }
+      });
+      if (!mediaRes.ok) return false;
+      const parsed = await mediaRes.json();
+      if (remoteModifiedTime) {
+        state._lastKnownConfigModifiedTimeV363 = remoteModifiedTime;
+      }
+
+      const cloudLock = parsed && parsed.activeSessionLock;
+      const localSessId = getLocalSessionIdV363();
+      if (cloudLock && cloudLock.sessionId && cloudLock.sessionId !== localSessId) {
+        enterControlRevokedStateV363(cloudLock);
+        return true;
+      }
+      return false;
+    } catch (err) {
+      return false;
+    } finally {
+      _vinControlCheckInFlightV363 = null;
+    }
+  })();
+
+  return await _vinControlCheckInFlightV363;
+}
+
+function setReclaimButtonsLoadingV363(loading) {
+  const btnIds = ['btn-vin-reclaim-control', 'btn-vin-reclaim-banner', 'btn-vin-reclaim-pill'];
+  btnIds.forEach((id) => {
+    const btn = document.getElementById(id);
+    if (!btn) return;
+    btn.disabled = loading;
+    const label = btn.querySelector('.vin-reclaim-btn-label');
+    if (label) {
+      if (id === 'btn-vin-reclaim-control') {
+        label.textContent = loading ? '正在重整並取回控制權...' : '重整並取回控制權';
+      } else {
+        label.textContent = loading ? '重整中...' : '重整';
+      }
+    } else if (id === 'btn-vin-reclaim-pill') {
+      btn.textContent = loading ? '⏳ 重整中...' : '🔄 重整';
+    }
+  });
+}
+
+async function reclaimControlAndRefreshV363() {
+  if (state._isReclaimingControlV363) return false;
+  if (!state.accessToken) {
+    if (typeof showToast === 'function') showToast('請先登入 Google 帳號以重整並取回控制權');
+    if (typeof handleLogin === 'function') handleLogin();
+    return false;
+  }
+
+  state._isReclaimingControlV363 = true;
+  setReclaimButtonsLoadingV363(true);
+  if (typeof updateSyncStatus === 'function') {
+    updateSyncStatus('syncing', '正在重整最新雲端資料並取回控制權...');
+  }
+
+  try {
+    if (!state.folderId && typeof ensureNotesFolder === 'function') {
+      await ensureNotesFolder();
+    }
+
+    // 1. 產生全新 sessionId，正式宣告本設備為最新控制權持有者
+    state.activeSessionLock = createLocalSessionLockV363(true);
+
+    // 2. 清除過期記憶體筆記快取與殘留待傳佇列，確保強制採用 Google Drive 最新真實源
+    const activeNoteIdBeforeRefresh = state.currentNote && state.currentNote.id ? state.currentNote.id : null;
+    if (Array.isArray(state.notes)) {
+      state.notes.forEach((n) => {
+        if (!n) return;
+        delete n._cachedBody;
+        delete n._cachedHtml;
+        delete n._cachedRawText;
+        delete n._localUpdatedAt;
+      });
+    }
+    if (typeof pendingCloudSaveMap !== 'undefined' && pendingCloudSaveMap) pendingCloudSaveMap.clear();
+    if (window._lviFailedCloudSaveMapV356) window._lviFailedCloudSaveMapV356.clear();
+    state.isDirty = false;
+
+    // 3. 先從雲端完整拉取最新工作區設定並寫入本機的新 activeSessionLock（搶回控制權）
+    await syncWorkspaceConfigWithDrive(false);
+
+    // 4. 重新拉取最新筆記清單
+    await fetchNotesList(false);
+
+    // 5. 若原先開啟某篇筆記且雲端仍存在該筆記，強制從 Google Drive 重載最新內文
+    if (activeNoteIdBeforeRefresh && Array.isArray(state.notes)) {
+      const freshMeta = state.notes.find((n) => n && n.id === activeNoteIdBeforeRefresh);
+      if (freshMeta) {
+        delete freshMeta._cachedBody;
+        delete freshMeta._cachedHtml;
+        try { localStorage.removeItem('lvi_draft_' + activeNoteIdBeforeRefresh); } catch (e) {}
+        await selectNote(activeNoteIdBeforeRefresh);
+      }
+    }
+
+    // 6. 同步文件與手冊雲端真實源
+    if (typeof syncDocLibraryWithDriveV361 === 'function') {
+      try { await syncDocLibraryWithDriveV361(false); } catch (e) {}
+    }
+
+    state.lastSyncTime = Date.now();
+    exitControlRevokedStateV363();
+    startSessionControlMonitorV363();
+    if (typeof updateSyncStatus === 'function') {
+      updateSyncStatus('synced', '已取回控制權');
+    }
+    if (typeof showToast === 'function') {
+      showToast('✅ 已完成重整並取回編輯控制權（已載入 Google Drive 最新資料）', 3500);
+    }
+    return true;
+  } catch (err) {
+    console.error('重整並取回控制權失敗:', err);
+    if (typeof showToast === 'function') {
+      showToast(`⚠️ 重整失敗：${err.message || '請確認網路連線後再試'}`, 4000);
+    }
+    if (typeof updateSyncStatus === 'function') {
+      updateSyncStatus('error', '重整失敗（仍為唯讀）');
+    }
+    return false;
+  } finally {
+    state._isReclaimingControlV363 = false;
+    setReclaimButtonsLoadingV363(false);
+  }
+}
+
+function startSessionControlMonitorV363() {
+  if (_vinControlMonitorTimerV363) return;
+  _vinControlMonitorTimerV363 = setInterval(() => {
+    if (document.visibilityState === 'visible' && state.accessToken && state.folderId && !state.controlRevoked) {
+      checkActiveSessionControlLockV363(false);
+    }
+  }, VIN_CONTROL_POLL_MS_V363);
+}
+
+// 掛載所有寫入出口硬守門與全域唯讀事件攔截
+(function initSingleActiveDeviceControlLockV363() {
+  if (window._vinControlLockV363Initialized) return;
+  window._vinControlLockV363Initialized = true;
+
+  getOrInitLocalSessionLockV363(false);
+
+  const guardSyncWriteV363 = (fnName, notifyToast = false) => {
+    const orig = window[fnName];
+    if (typeof orig !== 'function') return;
+    window[fnName] = function() {
+      if (state.controlRevoked && !state._isReclaimingControlV363 && !state._isClaimingOnLoginV363) {
+        if (notifyToast && typeof showToast === 'function') {
+          showToast('🔒 控制權已轉交至其他設備，無法修改內容，請先點擊「重整」取回控制權', 2800);
+        }
+        return undefined;
+      }
+      return orig.apply(this, arguments);
+    };
+  };
+
+  const guardAsyncWriteV363 = (fnName, notifyToast = false) => {
+    const orig = window[fnName];
+    if (typeof orig !== 'function') return;
+    window[fnName] = async function() {
+      if (state.controlRevoked && !state._isReclaimingControlV363 && !state._isClaimingOnLoginV363) {
+        if (notifyToast && typeof showToast === 'function') {
+          showToast('🔒 控制權已轉交至其他設備，無法修改內容，請先點擊「重整」取回控制權', 2800);
+        }
+        return undefined;
+      }
+      return await orig.apply(this, arguments);
+    };
+  };
+
+  // 硬攔截所有本機草稿、雲端同步、媒體上傳與新增刪除出口
+  guardSyncWriteV363('triggerAutoSaveDebounce', false);
+  guardSyncWriteV363('saveLocalDraftImmediately', false);
+  guardSyncWriteV363('captureCurrentNoteAtomicSnapshot', false);
+  guardSyncWriteV363('commitActiveEditorStateImmediately', false);
+  guardAsyncWriteV363('saveCurrentNote', false);
+  guardAsyncWriteV363('processCloudSaveQueue', false);
+  guardAsyncWriteV363('flushPendingSyncQueue', false);
+  guardAsyncWriteV363('uploadGenericFile', true);
+  guardAsyncWriteV363('createQuickNote', true);
+  guardAsyncWriteV363('deleteCurrentNote', true);
+  guardAsyncWriteV363('syncDocLibraryWithDriveV361', false);
+  guardAsyncWriteV363('fullSyncWithDrive', false);
+
+  // 全域事件層攔截：控制權轉交後徹底禁止任何鍵盤修改、貼上、拖放、輸入、表單變更與寫入型按鈕點擊
+  const blockMutationEventV363 = (e) => {
+    if (!state.controlRevoked) return;
+    const t = e.target;
+    if (t && t.closest && (t.closest('#vin-control-revoked-overlay') || t.closest('#vin-control-revoked-banner') || t.closest('#vin-control-revoked-pill'))) {
+      return;
+    }
+    if (e.type === 'keydown') {
+      const navKeys = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End', 'Escape', 'Tab'];
+      if (navKeys.includes(e.key) || ((e.ctrlKey || e.metaKey) && ['c', 'C', 'a', 'A', 'f', 'F'].includes(e.key))) {
+        return;
+      }
+    }
+    if (e.type === 'click') {
+      // 唯讀檢視模式下僅允許純瀏覽操作（切換視圖、瀏覽筆記、收合卡片、主題切換）；其餘編輯／刪除／核取方塊一律攔截
+      const isCheckbox = t && t.tagName === 'INPUT' && (t.type === 'checkbox' || t.type === 'radio' || t.type === 'file');
+      const isWriteBtn = t && t.closest && t.closest(
+        'button[class*="delete"], button[class*="add"], button[class*="save"], button[class*="create"], button[class*="upload"], button[class*="edit"], button[class*="rename"], button[id*="add"], button[id*="delete"], button[id*="create"], button[id*="new"], button[id*="save"], button[id*="insert"], button[id*="upload"], button[id*="camera"], .notion-todo-checkbox, .media-card-delete-btn, .file-attachment-delete-btn'
+      );
+      if (!isCheckbox && !isWriteBtn) {
+        return;
+      }
+      if (typeof showToast === 'function') {
+        showToast('🔒 已轉交控制權，目前無法修改內容，請按「重整」取回控制權', 2500);
+      }
+    }
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  };
+
+  ['beforeinput', 'input', 'change', 'paste', 'drop', 'cut', 'keydown', 'click'].forEach((evtName) => {
+    document.addEventListener(evtName, blockMutationEventV363, true);
+  });
+
+  // 綁定「重整並取回控制權」與「僅檢視畫面（維持唯讀）」按鈕
+  ['btn-vin-reclaim-control', 'btn-vin-reclaim-banner', 'btn-vin-reclaim-pill'].forEach((id) => {
+    const btn = document.getElementById(id);
+    if (btn && !btn._boundReclaimV363) {
+      btn._boundReclaimV363 = true;
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        reclaimControlAndRefreshV363();
+      });
+    }
+  });
+
+  const viewReadonlyBtn = document.getElementById('btn-vin-view-readonly');
+  if (viewReadonlyBtn && !viewReadonlyBtn._boundV363) {
+    viewReadonlyBtn._boundV363 = true;
+    viewReadonlyBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const overlayEl = document.getElementById('vin-control-revoked-overlay');
+      if (overlayEl) overlayEl.classList.add('hidden');
+      if (typeof showToast === 'function') {
+        showToast('👁️ 目前為唯讀檢視模式，無法修改內容；隨時可點上方「重整」取回控制權', 3500);
+      }
+    });
+  }
+
+  // 若透過已登入狀態運作，立即啟動背景控制權監控
+  startSessionControlMonitorV363();
 })();

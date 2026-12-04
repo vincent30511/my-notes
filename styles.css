@@ -10577,3 +10577,279 @@ html.dark #mb-tool-insert-line {
     display: none !important;
   }
 }
+
+/* ============================================================
+   🔒 VIN NOTE v3.6.3 單一活躍裝置控制權轉交（已轉交控制權唯讀鎖定系統）
+   ============================================================ */
+#vin-control-revoked-pill {
+  background: rgba(212, 169, 106, 0.14);
+  border: 1px solid rgba(212, 169, 106, 0.45);
+  color: #b45309;
+}
+html.dark #vin-control-revoked-pill {
+  background: rgba(212, 169, 106, 0.14);
+  border: 1px solid rgba(212, 169, 106, 0.42);
+  color: #f0cc8b;
+}
+.vin-reclaim-mini-btn {
+  background: #d97706;
+  color: #ffffff;
+}
+.vin-reclaim-mini-btn:hover {
+  background: #b45309;
+}
+html.dark .vin-reclaim-mini-btn {
+  background: var(--vin-gold, #d4a96a);
+  color: #0e1012;
+}
+html.dark .vin-reclaim-mini-btn:hover {
+  background: var(--vin-gold-bright, #e6c186);
+}
+
+#vin-control-revoked-banner {
+  position: fixed;
+  top: 52px;
+  left: 0;
+  right: 0;
+  z-index: 9992;
+  padding: 0.5rem 1rem;
+  background: rgba(254, 243, 199, 0.96);
+  border-bottom: 1px solid rgba(217, 119, 6, 0.35);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 8px 24px -8px rgba(0, 0, 0, 0.16);
+  animation: vinRevokedSlideDown 0.28s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+html.dark #vin-control-revoked-banner {
+  background: rgba(24, 22, 18, 0.94);
+  border-bottom: 1px solid rgba(212, 169, 106, 0.36);
+  box-shadow: 0 10px 30px -8px rgba(0, 0, 0, 0.55);
+}
+.vin-revoked-banner-inner {
+  max-width: 1120px;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+.vin-revoked-banner-text {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  min-width: 0;
+  flex: 1;
+  font-size: 0.8rem;
+  color: #78350f;
+}
+html.dark .vin-revoked-banner-text {
+  color: #f3e4c7;
+}
+.vin-revoked-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.2rem 0.6rem;
+  border-radius: 9999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  background: rgba(217, 119, 6, 0.18);
+  color: #92400e;
+  border: 1px solid rgba(217, 119, 6, 0.35);
+  flex-shrink: 0;
+}
+html.dark .vin-revoked-badge {
+  background: rgba(212, 169, 106, 0.18);
+  color: #f2cf91;
+  border-color: rgba(212, 169, 106, 0.45);
+}
+
+#vin-control-revoked-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9995;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.25rem;
+  background: rgba(15, 18, 22, 0.58);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  animation: vinRevokedFadeIn 0.24s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+#vin-control-revoked-overlay.hidden,
+#vin-control-revoked-banner.hidden,
+#vin-control-revoked-pill.hidden {
+  display: none !important;
+}
+.vin-revoked-card {
+  width: 100%;
+  max-width: 440px;
+  padding: 1.75rem 1.5rem 1.5rem;
+  border-radius: 1.25rem;
+  background: #ffffff;
+  border: 1px solid rgba(217, 119, 6, 0.28);
+  box-shadow: 0 24px 60px -16px rgba(0, 0, 0, 0.32);
+  text-align: center;
+  animation: vinRevokedCardPop 0.3s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+html.dark .vin-revoked-card {
+  background: linear-gradient(165deg, #181c20 0%, #111417 100%);
+  border: 1px solid rgba(212, 169, 106, 0.38);
+  box-shadow: 0 28px 70px -16px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(255, 255, 255, 0.04) inset;
+}
+.vin-revoked-icon-wrap {
+  width: 56px;
+  height: 56px;
+  margin: 0 auto 1rem;
+  border-radius: 1rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(217, 119, 6, 0.12);
+  border: 1px solid rgba(217, 119, 6, 0.3);
+  color: #d97706;
+}
+html.dark .vin-revoked-icon-wrap {
+  background: rgba(212, 169, 106, 0.14);
+  border-color: rgba(212, 169, 106, 0.4);
+  color: #e6c186;
+}
+.vin-revoked-title {
+  font-size: 1.25rem;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  color: #111827;
+  margin-bottom: 0.35rem;
+}
+html.dark .vin-revoked-title {
+  color: #f6f3ec;
+}
+.vin-revoked-holder {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: #b45309;
+  margin-bottom: 0.75rem;
+}
+html.dark .vin-revoked-holder {
+  color: #e6c186;
+}
+.vin-revoked-desc {
+  font-size: 0.82rem;
+  line-height: 1.65;
+  color: #4b5563;
+  margin-bottom: 1rem;
+}
+html.dark .vin-revoked-desc {
+  color: #a9b2ba;
+}
+.vin-revoked-backup-notice {
+  font-size: 0.76rem;
+  line-height: 1.5;
+  padding: 0.55rem 0.75rem;
+  border-radius: 0.75rem;
+  margin-bottom: 1rem;
+  background: rgba(16, 185, 129, 0.1);
+  border: 1px solid rgba(16, 185, 129, 0.28);
+  color: #047857;
+}
+html.dark .vin-revoked-backup-notice {
+  background: rgba(82, 168, 122, 0.14);
+  border-color: rgba(82, 168, 122, 0.36);
+  color: #93ddb4;
+}
+.vin-revoked-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+.vin-reclaim-primary-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  padding: 0.55rem 1.05rem;
+  border-radius: 0.75rem;
+  font-size: 0.82rem;
+  font-weight: 700;
+  background: linear-gradient(135deg, #2d6a4f 0%, #1b4332 100%);
+  color: #f6f8f6;
+  border: 1px solid rgba(82, 168, 122, 0.55);
+  box-shadow: 0 8px 20px -6px rgba(27, 67, 50, 0.5);
+  cursor: pointer;
+  transition: transform 0.18s ease, filter 0.18s ease, box-shadow 0.18s ease;
+}
+.vin-reclaim-primary-btn:hover:not(:disabled) {
+  filter: brightness(1.08);
+  transform: translateY(-1px);
+}
+.vin-reclaim-primary-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+.vin-reclaim-primary-btn:disabled {
+  opacity: 0.68;
+  cursor: wait;
+}
+.vin-reclaim-hero-btn {
+  width: 100%;
+  padding: 0.75rem 1.15rem;
+  font-size: 0.9rem;
+}
+.vin-reclaim-secondary-btn {
+  width: 100%;
+  padding: 0.55rem 1rem;
+  border-radius: 0.75rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  background: transparent;
+  color: #6b7280;
+  border: 1px solid rgba(156, 163, 175, 0.35);
+  cursor: pointer;
+  transition: background 0.18s ease, color 0.18s ease;
+}
+.vin-reclaim-secondary-btn:hover {
+  background: rgba(156, 163, 175, 0.12);
+  color: #111827;
+}
+html.dark .vin-reclaim-secondary-btn {
+  color: #9aa3ab;
+  border-color: rgba(255, 255, 255, 0.12);
+}
+html.dark .vin-reclaim-secondary-btn:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: #f3f4f6;
+}
+
+/* 鎖定期間視覺提示：編輯區與寫入控制項清晰進入唯讀保護態 */
+body.vin-control-revoked #editor,
+body.vin-control-revoked #note-title {
+  caret-color: transparent !important;
+  cursor: not-allowed !important;
+}
+body.vin-control-revoked #mobile-bottom-toolbar,
+body.vin-control-revoked #quick-note-btn,
+body.vin-control-revoked #sidebar-new-note-btn,
+body.vin-control-revoked #insert-file-btn,
+body.vin-control-revoked #insert-media-btn,
+body.vin-control-revoked #insert-camera-btn,
+body.vin-control-revoked #top-camera-btn,
+body.vin-control-revoked #delete-note-btn,
+body.vin-control-revoked #undo-action-btn,
+body.vin-control-revoked #redo-action-btn {
+  opacity: 0.42 !important;
+  pointer-events: none !important;
+}
+
+@keyframes vinRevokedFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes vinRevokedCardPop {
+  from { opacity: 0; transform: translateY(10px) scale(0.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes vinRevokedSlideDown {
+  from { opacity: 0; transform: translateY(-8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
