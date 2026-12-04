@@ -1,4 +1,4 @@
-const APP_VERSION = 'v3.6.3'; // 2026.12.05 (單一活躍裝置控制權引擎：後登入接管、閒置鎖定「已轉交控制權」唯讀，按下重整取回控制權並載入最新雲端資料)
+const APP_VERSION = 'v3.6.4'; // 2026.12.05 (極速跨裝置控制權轉交：appProperties 搶先宣告＋3 秒單次直判心跳＋全平行重整秒解鎖)
 console.log('🚀 VIN NOTE ' + APP_VERSION + ' Initialized.');
 // 啟動時自動遷移歷史資料夾名稱至 LVI_Note
 if (localStorage.getItem('cloudnotes_folder_name') === 'DriveNotes') {
@@ -125,6 +125,7 @@ function saveSwrCacheSnapshot() {
     const wsSnapshot = {
       folderId: state.folderId || null,
       mediaFolderId: state.mediaFolderId || null,
+      workspaceConfigFileId: state.workspaceConfigFileId || null,
       categoryFolderMap: state.categoryFolderMap || {},
       machineModels: state.machineModels || [],
       workContents: state.workContents || [],
@@ -191,6 +192,7 @@ function hydrateFromSwrCacheOnBoot() {
       const ws = JSON.parse(rawWs);
       if (ws.folderId) state.folderId = ws.folderId;
       if (ws.mediaFolderId) state.mediaFolderId = ws.mediaFolderId;
+      if (ws.workspaceConfigFileId) state.workspaceConfigFileId = ws.workspaceConfigFileId;
       if (ws.categoryFolderMap) state.categoryFolderMap = ws.categoryFolderMap;
       if (Array.isArray(ws.machineModels) && ws.machineModels.length > 0) {
         state.machineModels = mergeUniqueStringList(ws.machineModels, DEFAULT_MACHINE_MODELS);
@@ -901,7 +903,7 @@ function bootLviAppOnce() {
     if (localStorage.getItem('lvi_just_upgraded') === APP_VERSION) {
       localStorage.removeItem('lvi_just_upgraded');
       setTimeout(() => {
-        showToast('🔒 已升級至 VIN NOTE ' + APP_VERSION + '（單一活躍裝置控制權：後登入接管，閒置設備鎖定唯讀直到按重整）', 5000);
+        showToast('⚡ 已升級至 VIN NOTE ' + APP_VERSION + '（跨裝置控制權轉交全面加速：1–3 秒秒切＋全平行重整極速解鎖）', 5000);
       }, 600);
     }
   } catch (e) { console.warn('Version sync error:', e); }
@@ -1308,13 +1310,16 @@ async function onLoginSuccess(prefetchedUser = null) {
     localStorage.setItem('cloudnotes_user_email', state.user.email);
   }
 
-  // 🔒 v3.6.3 單一活躍裝置控制權：後登入設備自動接管控制權（先拉取最新雲端資料，再寫入本機新 sessionLock）
+  // 🔒 v3.6.4 單一活躍裝置控制權：後登入設備立即極速搶先宣告接管（~150ms 通知閒置機鎖定）
   state._isClaimingOnLoginV363 = true;
   if (typeof createLocalSessionLockV363 === 'function') {
     state.activeSessionLock = createLocalSessionLockV363(true);
   }
   if (typeof exitControlRevokedStateV363 === 'function') {
     exitControlRevokedStateV363();
+  }
+  if (state.workspaceConfigFileId && typeof broadcastFastSessionTakeoverV364 === 'function') {
+    broadcastFastSessionTakeoverV364(state.activeSessionLock).catch(() => {});
   }
 
   try {
@@ -1569,11 +1574,17 @@ async function syncWorkspaceConfigWithDrive(silent = false) {
   }
 
   try {
-    const q = `'${state.folderId}' in parents and name = 'cloudnotes_workspace_config.json' and trashed = false`;
-    const res = await fetch(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name,modifiedTime)&orderBy=modifiedTime desc`, {
-      headers: { Authorization: `Bearer ${state.accessToken}` }
-    });
-    const data = await res.json();
+    let data = { files: [] };
+    if (state._isReclaimingControlV363 && state.workspaceConfigFileId) {
+      // ⚡ v3.6.4 重整極速通道：已知設定檔 fileId 時免重新搜尋清單，直接進入下載
+      data = { files: [{ id: state.workspaceConfigFileId, name: 'cloudnotes_workspace_config.json' }] };
+    } else {
+      const q = `'${state.folderId}' in parents and name = 'cloudnotes_workspace_config.json' and trashed = false`;
+      const res = await fetch(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name,modifiedTime)&orderBy=modifiedTime desc`, {
+        headers: { Authorization: `Bearer ${state.accessToken}` }
+      });
+      data = await res.json();
+    }
 
     if (data.files && data.files.length > 0) {
       // 🛡️ 同時讀取資料夾內所有的 cloudnotes_workspace_config.json (解決歷史雙設定檔導致部分分類遺失問題)
@@ -21332,11 +21343,17 @@ syncWorkspaceConfigWithDrive = async function(silent = false) {
   ensureDeletedCategoryItemsLoaded();
 
   try {
-    const q = `'${state.folderId}' in parents and name = 'cloudnotes_workspace_config.json' and trashed = false`;
-    const res = await fetch(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name,modifiedTime)&orderBy=modifiedTime desc`, {
-      headers: { Authorization: `Bearer ${state.accessToken}` }
-    });
-    const data = await res.json();
+    let data = { files: [] };
+    if (state._isReclaimingControlV363 && state.workspaceConfigFileId) {
+      // ⚡ v3.6.4 重整極速通道：已知設定檔 fileId 時免重新搜尋清單，直接進入下載
+      data = { files: [{ id: state.workspaceConfigFileId, name: 'cloudnotes_workspace_config.json' }] };
+    } else {
+      const q = `'${state.folderId}' in parents and name = 'cloudnotes_workspace_config.json' and trashed = false`;
+      const res = await fetch(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name,modifiedTime)&orderBy=modifiedTime desc`, {
+        headers: { Authorization: `Bearer ${state.accessToken}` }
+      });
+      data = await res.json();
+    }
 
     if (data.files && data.files.length > 0) {
       state.workspaceConfigFileId = data.files[0].id;
@@ -21467,7 +21484,7 @@ syncWorkspaceConfigWithDrive = async function(silent = false) {
       renderSidebarTags();
       if (!state.controlRevoked || state._isReclaimingControlV363 || state._isClaimingOnLoginV363) {
         if (typeof getOrInitLocalSessionLockV363 === 'function') {
-          state.activeSessionLock = getOrInitLocalSessionLockV363(Boolean(state._isReclaimingControlV363 || state._isClaimingOnLoginV363));
+          state.activeSessionLock = getOrInitLocalSessionLockV363(false);
         }
         await saveWorkspaceConfigToDrive(true);
       }
@@ -21558,7 +21575,11 @@ saveWorkspaceConfigToDrive = async function() {
     const boundary = '-------CloudNotesConfigBoundary7788';
     const delimiter = '\r\n--' + boundary + '\r\n';
     const closeDelimiter = '\r\n--' + boundary + '--';
+    const lockAppProps = (typeof buildSessionLockAppPropertiesV364 === 'function')
+      ? buildSessionLockAppPropertiesV364(activeLockPayload)
+      : undefined;
     const metadata = { name: 'cloudnotes_workspace_config.json', mimeType: 'application/json' };
+    if (lockAppProps) metadata.appProperties = lockAppProps;
     const multipartRequestBody = [
       delimiter,
       'Content-Type: application/json; charset=UTF-8\r\n\r\n',
@@ -21590,6 +21611,7 @@ saveWorkspaceConfigToDrive = async function() {
       }
     } else {
       const postMeta = { name: 'cloudnotes_workspace_config.json', mimeType: 'application/json', parents: [state.folderId] };
+      if (lockAppProps) postMeta.appProperties = lockAppProps;
       const postBody = [
         delimiter,
         'Content-Type: application/json; charset=UTF-8\r\n\r\n',
@@ -30200,7 +30222,7 @@ function savePersistentActionHistory() {
         snapshotPayload: dehydrateHistoryValue(rec.snapshotPayload || null, pool, poolMap)
       }));
       return JSON.stringify({
-        version: 'v3.6.3',
+        version: 'v3.6.4',
         maxSteps: PERSISTENT_MAX_STEPS,
         historyIndex: Math.max(-1, Math.min(records.length - 1, state.historyIndex - idxOffset)),
         pool,
@@ -32685,7 +32707,7 @@ savePersistentActionHistory = function() {
     }));
 
     const fullJson = JSON.stringify({
-      version: 'v3.6.3',
+      version: 'v3.6.4',
       maxSteps: PERSISTENT_MAX_STEPS,
       historyIndex: Math.max(-1, Math.min(records.length - 1, state.historyIndex)),
       pool,
@@ -32715,7 +32737,7 @@ savePersistentActionHistory = function() {
             snapshotPayload: dehydrateHistoryValue(rec.snapshotPayload || null, subPool, subMap)
           }));
           localStorage.setItem(PERSISTENT_ACTION_HISTORY_KEY, JSON.stringify({
-            version: 'v3.6.3',
+            version: 'v3.6.4',
             maxSteps: PERSISTENT_MAX_STEPS,
             historyIndex: Math.max(-1, Math.min(subRecords.length - 1, state.historyIndex - offset)),
             pool: subPool,
@@ -43357,7 +43379,7 @@ async function saveDocLibraryIndexToDriveV361(immediate = false) {
   if (!docsFolderId) return false;
 
   const payload = JSON.stringify({
-    version: 'v3.6.3',
+    version: 'v3.6.4',
     updatedAt: Date.now(),
     docTypes: state.docTypes || DEFAULT_DOC_TYPES_V350,
     deletedDocIds: state.deletedDocIds || [],
@@ -43814,7 +43836,60 @@ async function syncDocLibraryWithDriveV361(showFeedback = false) {
 // ============================================================================
 
 const VIN_DEVICE_ID_KEY_V363 = 'vin_device_id_v363';
-const VIN_CONTROL_POLL_MS_V363 = 12000;
+const VIN_CONTROL_POLL_MS_V363 = 3000; // ⚡ v3.6.4 單次 appProperties 輕量直讀僅 ~150 bytes，3 秒極速偵測跨裝置轉交
+
+function buildSessionLockAppPropertiesV364(lockObj) {
+  if (!lockObj || !lockObj.sessionId) return null;
+  // Google Drive appProperties 每個 key+value 上限 124 bytes，僅寫精簡 ASCII/短標籤確保 100% 合法
+  const safeLabel = String(lockObj.deviceLabel || '另一台設備').slice(0, 32);
+  return {
+    vinSessId: String(lockObj.sessionId).slice(0, 64),
+    vinDevLabel: safeLabel,
+    vinClaimedAt: String(lockObj.claimedAt || Date.now())
+  };
+}
+
+function parseSessionLockFromAppPropertiesV364(appProps) {
+  if (!appProps || !appProps.vinSessId) return null;
+  const claimedAtNum = Number(appProps.vinClaimedAt) || Date.now();
+  return {
+    sessionId: String(appProps.vinSessId),
+    deviceLabel: appProps.vinDevLabel ? String(appProps.vinDevLabel) : '另一台設備',
+    claimedAt: claimedAtNum,
+    claimedAtIso: new Date(claimedAtNum).toISOString()
+  };
+}
+
+/**
+ * ⚡ v3.6.4 極速搶先宣告接管（Metadata-only PATCH，~150ms 生效）：
+ * 只更新 cloudnotes_workspace_config.json 的 appProperties，不重傳檔案本體，
+ * 讓另一台閒置設備能在 1–3 秒內立即收到「已轉交控制權」並鎖定！
+ */
+async function broadcastFastSessionTakeoverV364(lockObj) {
+  if (!state.accessToken || !state.workspaceConfigFileId || !lockObj || !lockObj.sessionId) return false;
+  const appProps = buildSessionLockAppPropertiesV364(lockObj);
+  if (!appProps) return false;
+  try {
+    const res = await fetch(`https://www.googleapis.com/drive/v3/files/${state.workspaceConfigFileId}?fields=id,modifiedTime`, {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${state.accessToken}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ appProperties: appProps })
+    });
+    if (res && res.ok) {
+      try {
+        const meta = await res.json();
+        if (meta && meta.modifiedTime) {
+          state._lastKnownConfigModifiedTimeV363 = meta.modifiedTime;
+        }
+      } catch (e) {}
+      return true;
+    }
+  } catch (err) {}
+  return false;
+}
 
 let _vinLocalSessionIdV363 = '';
 let _vinControlMonitorTimerV363 = null;
@@ -44047,10 +44122,11 @@ async function checkActiveSessionControlLockV363(forceReadMedia = false) {
     try {
       let configFileId = state.workspaceConfigFileId || '';
       let remoteModifiedTime = '';
+      let remoteAppProps = null;
 
       if (!configFileId) {
         const q = `'${state.folderId}' in parents and name = 'cloudnotes_workspace_config.json' and trashed = false`;
-        const listRes = await fetch(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name,modifiedTime)&orderBy=modifiedTime desc`, {
+        const listRes = await fetch(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name,modifiedTime,appProperties)&orderBy=modifiedTime desc`, {
           headers: { Authorization: `Bearer ${state.accessToken}` }
         });
         if (!listRes.ok) return false;
@@ -44058,17 +44134,35 @@ async function checkActiveSessionControlLockV363(forceReadMedia = false) {
         if (!listData || !Array.isArray(listData.files) || listData.files.length === 0) return false;
         configFileId = listData.files[0].id;
         remoteModifiedTime = listData.files[0].modifiedTime || '';
+        remoteAppProps = listData.files[0].appProperties || null;
         state.workspaceConfigFileId = configFileId;
-      } else if (!forceReadMedia) {
-        const metaRes = await fetch(`https://www.googleapis.com/drive/v3/files/${configFileId}?fields=id,modifiedTime`, {
+      } else {
+        // ⚡ v3.6.4 單次輕量直讀：同時取回 modifiedTime 與 appProperties（~150 bytes），免下載檔案全文！
+        const metaRes = await fetch(`https://www.googleapis.com/drive/v3/files/${configFileId}?fields=id,modifiedTime,appProperties`, {
           headers: { Authorization: `Bearer ${state.accessToken}` }
         });
         if (!metaRes.ok) return false;
         const metaData = await metaRes.json();
         remoteModifiedTime = (metaData && metaData.modifiedTime) || '';
-        if (remoteModifiedTime && state._lastKnownConfigModifiedTimeV363 && remoteModifiedTime === state._lastKnownConfigModifiedTimeV363) {
-          return false;
+        remoteAppProps = (metaData && metaData.appProperties) || null;
+      }
+
+      const localSessId = getLocalSessionIdV363();
+
+      // ⚡ 極速路徑：若雲端已含 appProperties.vinSessId，0 次 alt=media 下載直接秒判！
+      const fastLock = parseSessionLockFromAppPropertiesV364(remoteAppProps);
+      if (fastLock && fastLock.sessionId) {
+        if (remoteModifiedTime) state._lastKnownConfigModifiedTimeV363 = remoteModifiedTime;
+        if (fastLock.sessionId !== localSessId) {
+          enterControlRevokedStateV363(fastLock);
+          return true;
         }
+        return false;
+      }
+
+      // 🛡️ 向下相容降級路徑：若尚未寫入 appProperties，則比對 modifiedTime 後讀取 alt=media 內 activeSessionLock
+      if (!forceReadMedia && remoteModifiedTime && state._lastKnownConfigModifiedTimeV363 && remoteModifiedTime === state._lastKnownConfigModifiedTimeV363) {
+        return false;
       }
 
       const mediaRes = await fetch(`https://www.googleapis.com/drive/v3/files/${configFileId}?alt=media`, {
@@ -44081,7 +44175,6 @@ async function checkActiveSessionControlLockV363(forceReadMedia = false) {
       }
 
       const cloudLock = parsed && parsed.activeSessionLock;
-      const localSessId = getLocalSessionIdV363();
       if (cloudLock && cloudLock.sessionId && cloudLock.sessionId !== localSessId) {
         enterControlRevokedStateV363(cloudLock);
         return true;
@@ -44135,8 +44228,9 @@ async function reclaimControlAndRefreshV363() {
       await ensureNotesFolder();
     }
 
-    // 1. 產生全新 sessionId，正式宣告本設備為最新控制權持有者
+    // 1. 產生全新 sessionId，並立即以 ~150ms appProperties 搶先宣告接管（讓另一台設備秒鎖定）
     state.activeSessionLock = createLocalSessionLockV363(true);
+    const fastTakeoverPromise = broadcastFastSessionTakeoverV364(state.activeSessionLock);
 
     // 2. 清除過期記憶體筆記快取與殘留待傳佇列，確保強制採用 Google Drive 最新真實源
     const activeNoteIdBeforeRefresh = state.currentNote && state.currentNote.id ? state.currentNote.id : null;
@@ -44149,30 +44243,45 @@ async function reclaimControlAndRefreshV363() {
         delete n._localUpdatedAt;
       });
     }
+    if (activeNoteIdBeforeRefresh) {
+      try { localStorage.removeItem('lvi_draft_' + activeNoteIdBeforeRefresh); } catch (e) {}
+    }
     if (typeof pendingCloudSaveMap !== 'undefined' && pendingCloudSaveMap) pendingCloudSaveMap.clear();
     if (window._lviFailedCloudSaveMapV356) window._lviFailedCloudSaveMapV356.clear();
     state.isDirty = false;
 
-    // 3. 先從雲端完整拉取最新工作區設定並寫入本機的新 activeSessionLock（搶回控制權）
-    await syncWorkspaceConfigWithDrive(false);
+    // 3. ⚡ v3.6.4 全平行高速同步：同步設定檔＋筆記清單＋當前筆記最新內文三線同時起跑（大幅壓縮等待時間）
+    const activeNoteRefreshTask = (activeNoteIdBeforeRefresh && !isLocalOrTempNoteId(activeNoteIdBeforeRefresh))
+      ? selectNote(activeNoteIdBeforeRefresh).catch(() => {})
+      : Promise.resolve();
 
-    // 4. 重新拉取最新筆記清單
-    await fetchNotesList(false);
+    await Promise.all([
+      fastTakeoverPromise,
+      syncWorkspaceConfigWithDrive(true),
+      fetchNotesList(true),
+      activeNoteRefreshTask
+    ]);
 
-    // 5. 若原先開啟某篇筆記且雲端仍存在該筆記，強制從 Google Drive 重載最新內文
+    // 4. 若清單重整重建了 state.notes 物件，直接把剛抓好的最新內文同步回填至 freshMeta，避免重複下載
     if (activeNoteIdBeforeRefresh && Array.isArray(state.notes)) {
       const freshMeta = state.notes.find((n) => n && n.id === activeNoteIdBeforeRefresh);
-      if (freshMeta) {
-        delete freshMeta._cachedBody;
-        delete freshMeta._cachedHtml;
-        try { localStorage.removeItem('lvi_draft_' + activeNoteIdBeforeRefresh); } catch (e) {}
-        await selectNote(activeNoteIdBeforeRefresh);
+      if (freshMeta && !freshMeta._cachedHtml && !freshMeta._cachedBody) {
+        if (DOM.editor && DOM.editor.dataset.activeNoteId === activeNoteIdBeforeRefresh && isEditorContentSafeToSave(DOM.editor.innerHTML)) {
+          freshMeta._cachedHtml = DOM.editor.innerHTML;
+          freshMeta._cachedBody = convertHtmlToMarkdown(DOM.editor.innerHTML);
+        } else {
+          await selectNote(activeNoteIdBeforeRefresh);
+        }
       }
     }
 
-    // 6. 同步文件與手冊雲端真實源
+    // 5. 若使用者目前就在「文件/手冊」視圖則等文件同步完畢；否則立即解鎖並於背景非阻塞同步文件庫！
     if (typeof syncDocLibraryWithDriveV361 === 'function') {
-      try { await syncDocLibraryWithDriveV361(false); } catch (e) {}
+      if (state.currentView === 'docs') {
+        try { await syncDocLibraryWithDriveV361(false); } catch (e) {}
+      } else {
+        syncDocLibraryWithDriveV361(false).catch(() => {});
+      }
     }
 
     state.lastSyncTime = Date.now();
@@ -44182,7 +44291,7 @@ async function reclaimControlAndRefreshV363() {
       updateSyncStatus('synced', '已取回控制權');
     }
     if (typeof showToast === 'function') {
-      showToast('✅ 已完成重整並取回編輯控制權（已載入 Google Drive 最新資料）', 3500);
+      showToast('✅ 已完成重整並取回編輯控制權（已載入 Google Drive 最新資料）', 3000);
     }
     return true;
   } catch (err) {
