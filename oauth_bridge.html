@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="zh-TW" class="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>VIN NOTE - Google 帳號授權橋接</title>
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      background: radial-gradient(circle at top, #17211d 0%, #0b0e0d 65%);
+      color: #eef1ef;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft JhengHei", sans-serif;
+    }
+    .card {
+      width: 100%;
+      max-width: 440px;
+      padding: 28px 24px;
+      border-radius: 18px;
+      background: rgba(20, 25, 23, 0.92);
+      border: 1px solid rgba(110, 185, 142, 0.28);
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+      text-align: center;
+    }
+    .logo {
+      width: 56px;
+      height: 56px;
+      border-radius: 22%;
+      margin: 0 auto 14px;
+      object-fit: contain;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
+    }
+    h1 {
+      font-size: 19px;
+      font-weight: 700;
+      margin-bottom: 8px;
+      letter-spacing: 0.3px;
+    }
+    p.desc {
+      font-size: 13.5px;
+      line-height: 1.6;
+      color: #a9b5ae;
+      margin-bottom: 18px;
+    }
+    .status-box {
+      padding: 12px 14px;
+      border-radius: 12px;
+      font-size: 13px;
+      line-height: 1.5;
+      margin-bottom: 18px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      color: #d7e2dc;
+      word-break: break-word;
+    }
+    .status-box.ok {
+      background: rgba(45, 138, 92, 0.16);
+      border-color: rgba(82, 168, 122, 0.45);
+      color: #9ae2ba;
+    }
+    .status-box.err {
+      background: rgba(220, 38, 38, 0.14);
+      border-color: rgba(248, 113, 113, 0.4);
+      color: #fca5a5;
+    }
+    button.primary {
+      width: 100%;
+      padding: 12px 18px;
+      border: 1px solid rgba(110, 185, 142, 0.5);
+      border-radius: 12px;
+      background: linear-gradient(135deg, #2d6a4f 0%, #1b4332 100%);
+      color: #ffffff;
+      font-size: 14.5px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: transform 0.15s ease, filter 0.15s ease;
+    }
+    button.primary:hover:not(:disabled) {
+      filter: brightness(1.1);
+      transform: translateY(-1px);
+    }
+    button.primary:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+    .meta {
+      margin-top: 14px;
+      font-size: 11.5px;
+      color: #7c8a82;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <img src="icon-192.png" alt="VIN NOTE" class="logo" onerror="this.style.display='none'">
+    <h1>VIN NOTE 安全帳號授權</h1>
+    <p class="desc">透過系統瀏覽器完成 Google Drive、Tasks 與 Calendar 授權後，將自動安全導回 VIN NOTE App。</p>
+    <div id="status-box" class="status-box">正在準備 Google 授權元件...</div>
+    <button id="auth-btn" class="primary" type="button" disabled>前往 Google 授權登入</button>
+    <div class="meta">憑證與檔案全程直連您的 Google 雲端硬碟</div>
+  </div>
+
+  <script>
+    (function () {
+      const DEFAULT_CLIENT_ID = '582047821145-ekcolq9q6at8p1r5308ia2jer44a7g1a.apps.googleusercontent.com';
+      const DEFAULT_EMAIL = 'vincent30511@gmail.com';
+      const SCOPES = 'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/tasks https://www.googleapis.com/auth/calendar';
+
+      const statusBox = document.getElementById('status-box');
+      const authBtn = document.getElementById('auth-btn');
+      const params = new URLSearchParams(window.location.search);
+
+      const returnTo = (params.get('return_to') || '').trim();
+      const reqState = (params.get('state') || '').trim();
+      const clientId = (params.get('client_id') || DEFAULT_CLIENT_ID).trim();
+      const hint = (params.get('hint') || DEFAULT_EMAIL).trim();
+      const promptMode = (params.get('prompt') || 'select_account').trim();
+
+      function isAllowedReturnTo(urlStr) {
+        if (!urlStr) return false;
+        if (/^http:\/\/127\.0\.0\.1:\d{2,5}\/callback$/.test(urlStr)) return true;
+        if (/^vinnote:\/\/oauth-callback$/.test(urlStr)) return true;
+        return false;
+      }
+
+      function setStatus(msg, cls) {
+        statusBox.textContent = msg;
+        statusBox.className = 'status-box' + (cls ? ' ' + cls : '');
+      }
+
+      if (!isAllowedReturnTo(returnTo)) {
+        setStatus('❌ 安全驗證失敗：無效或不允許的回呼位址 (return_to)。', 'err');
+        authBtn.disabled = true;
+        return;
+      }
+
+      let tokenClient = null;
+      let autoTriggered = false;
+
+      function deliverSuccess(resp) {
+        const hashParams = new URLSearchParams();
+        hashParams.set('access_token', resp.access_token);
+        hashParams.set('expires_in', String(resp.expires_in || 3600));
+        if (reqState) hashParams.set('state', reqState);
+
+        const targetUrl = returnTo + '#' + hashParams.toString();
+        setStatus('✅ 授權完成，正在返回 VIN NOTE App（您也可以直接切回 App）...', 'ok');
+        authBtn.textContent = '重新導回 VIN NOTE App';
+        authBtn.disabled = false;
+        authBtn.onclick = function () { window.location.href = targetUrl; };
+        window.location.href = targetUrl;
+      }
+
+      function startAuth() {
+        if (!tokenClient) return;
+        setStatus('⏳ 請在彈出的 Google 視窗中選擇帳號並確認授權...', '');
+        try {
+          tokenClient.requestAccessToken({
+            prompt: promptMode,
+            hint: hint
+          });
+        } catch (err) {
+          setStatus('⚠️ 無法開啟授權彈窗：' + (err && err.message ? err.message : err) + '，請再按一次下方按鈕。', 'err');
+        }
+      }
+
+      function initGsi() {
+        if (!(window.google && window.google.accounts && window.google.accounts.oauth2)) {
+          return false;
+        }
+        tokenClient = window.google.accounts.oauth2.initTokenClient({
+          client_id: clientId,
+          scope: SCOPES,
+          callback: function (resp) {
+            if (!resp) {
+              setStatus('⚠️ 未收到授權回應，請點擊下方按鈕重試。', 'err');
+              return;
+            }
+            if (resp.error) {
+              setStatus('⚠️ Google 授權未完成 (' + resp.error + ')，請點擊下方按鈕重新授權。', 'err');
+              return;
+            }
+            if (resp.access_token) {
+              deliverSuccess(resp);
+            }
+          }
+        });
+
+        authBtn.disabled = false;
+        authBtn.addEventListener('click', startAuth);
+        setStatus('準備就緒！若授權視窗未自動彈出，請點擊下方按鈕。', '');
+        if (!autoTriggered) {
+          autoTriggered = true;
+          setTimeout(startAuth, 180);
+        }
+        return true;
+      }
+
+      if (!initGsi()) {
+        let tries = 0;
+        const timer = setInterval(function () {
+          tries++;
+          if (initGsi() || tries > 80) {
+            clearInterval(timer);
+            if (tries > 80 && !tokenClient) {
+              setStatus('⚠️ 無法載入 Google Identity Services，請確認網路連線後重新整理頁面。', 'err');
+            }
+          }
+        }, 125);
+      }
+    })();
+  </script>
+</body>
+</html>

@@ -1,4 +1,4 @@
-const APP_VERSION = 'v3.6.4'; // 2026.12.05 (極速跨裝置控制權轉交：appProperties 搶先宣告＋3 秒單次直判心跳＋全平行重整秒解鎖)
+const APP_VERSION = 'v3.7.0'; // 2026.12.15 (三端共用離線底座 + 原生 App OAuth 與相機橋接：支援 Web / Android APK / Windows EXE)
 console.log('🚀 VIN NOTE ' + APP_VERSION + ' Initialized.');
 // 啟動時自動遷移歷史資料夾名稱至 LVI_Note
 if (localStorage.getItem('cloudnotes_folder_name') === 'DriveNotes') {
@@ -903,7 +903,7 @@ function bootLviAppOnce() {
     if (localStorage.getItem('lvi_just_upgraded') === APP_VERSION) {
       localStorage.removeItem('lvi_just_upgraded');
       setTimeout(() => {
-        showToast('⚡ 已升級至 VIN NOTE ' + APP_VERSION + '（跨裝置控制權轉交全面加速：1–3 秒秒切＋全平行重整極速解鎖）', 5000);
+        showToast('🚀 已升級至 VIN NOTE ' + APP_VERSION + '（離線依賴完全內建化＋Android / Windows 原生橋接就緒）', 5000);
       }, 600);
     }
   } catch (e) { console.warn('Version sync error:', e); }
@@ -1009,6 +1009,13 @@ function setupGoogleAuth() {
   if (!state.clientId) {
     state.clientId = DEFAULT_CLIENT_ID;
     localStorage.setItem('cloudnotes_client_id', DEFAULT_CLIENT_ID);
+  }
+
+  // 📱🖥️ 原生 App 環境 (Android Capacitor / Windows Tauri)：略過內嵌 WebView GIS，改走系統瀏覽器 OAuth 橋接
+  if (window.VINNativeBridge && typeof window.VINNativeBridge.isNative === 'function' && window.VINNativeBridge.isNative()) {
+    console.log('🔐 [VINNativeBridge] 偵測到原生環境 (' + window.VINNativeBridge.getPlatform() + ')，啟用系統瀏覽器 Google OAuth 橋接');
+    autoLoginFlow();
+    return;
   }
 
   const initTokenClientInstance = () => {
@@ -1140,7 +1147,16 @@ async function autoLoginFlow() {
     }
   }
 
-  // 若快取無效但使用者先前已授權，嘗試背景靜默無感登入
+  // 若快取無效但使用者先前已授權：原生環境保留手動一鍵登入，網頁版嘗試靜默無感更新
+  if (window.VINNativeBridge && typeof window.VINNativeBridge.isNative === 'function' && window.VINNativeBridge.isNative()) {
+    if (!state.hasHydratedFromSwr) {
+      updateSyncStatus('offline', '請點擊登入 Google');
+    }
+    DOM.loginBtn.classList.remove('hidden');
+    DOM.userProfile.classList.add('hidden');
+    return;
+  }
+
   if (wasAuthorized && state.tokenClient) {
     if (!state.hasHydratedFromSwr) {
       updateSyncStatus('syncing', '正在自動連線...');
@@ -1159,6 +1175,28 @@ async function autoLoginFlow() {
 let _activeTokenRefreshPromise = null;
 function refreshGoogleToken() {
   if (_activeTokenRefreshPromise) return _activeTokenRefreshPromise;
+
+  // 📱🖥️ 原生 App (Android / Windows)：Token 到期時改透過系統瀏覽器橋接安全重新授權
+  if (window.VINNativeBridge && typeof window.VINNativeBridge.isNative === 'function' && window.VINNativeBridge.isNative()) {
+    _activeTokenRefreshPromise = window.VINNativeBridge.requestGoogleAccessToken({
+      clientId: state.clientId || DEFAULT_CLIENT_ID,
+      hint: state.userEmail || DEFAULT_USER_EMAIL,
+      prompt: 'select_account'
+    }).then((resp) => {
+      if (resp && resp.access_token) {
+        state.accessToken = resp.access_token;
+        localStorage.setItem('cloudnotes_access_token', resp.access_token);
+        const expiresIn = resp.expires_in ? parseInt(resp.expires_in, 10) : 3600;
+        scheduleTokenRefresh(expiresIn);
+        return resp.access_token;
+      }
+      throw new Error('Empty token response');
+    }).finally(() => {
+      _activeTokenRefreshPromise = null;
+    });
+    return _activeTokenRefreshPromise;
+  }
+
   _activeTokenRefreshPromise = new Promise((resolve, reject) => {
     if (!state.tokenClient) {
       _activeTokenRefreshPromise = null;
@@ -1211,6 +1249,10 @@ function scheduleTokenRefresh(expiresIn) {
   if (state.tokenRefreshTimer) clearTimeout(state.tokenRefreshTimer);
   const refreshMs = Math.max((expiresIn - 300) * 1000, 60000);
   state.tokenRefreshTimer = setTimeout(() => {
+    if (window.VINNativeBridge && typeof window.VINNativeBridge.isNative === 'function' && window.VINNativeBridge.isNative()) {
+      console.log('原生 App 憑證即將到期，等待下次操作或手動點擊登入更新憑證');
+      return;
+    }
     if (state.tokenClient) {
       console.log('背景自動更新 Google Drive 存取憑證...');
       state.tokenClient.requestAccessToken({ prompt: '', hint: state.userEmail || DEFAULT_USER_EMAIL });
@@ -1218,17 +1260,44 @@ function scheduleTokenRefresh(expiresIn) {
   }, refreshMs);
 }
 
-function handleLogin() {
-  if (window.location.protocol === 'file:') {
-    showToast('⚠️ Google 登入不支援 file:// 直接開啟，請透過本機 HTTP 伺服器 (如 Live Server 或 python -m http.server 8000) 開啟網頁！', 8000);
-  }
-
+async function handleLogin() {
   if (!state.clientId) {
     state.clientId = DEFAULT_CLIENT_ID;
     localStorage.setItem('cloudnotes_client_id', DEFAULT_CLIENT_ID);
   }
 
   const targetEmail = state.userEmail || DEFAULT_USER_EMAIL;
+
+  // 📱🖥️ 原生 App (Android APK / Windows EXE) 走系統瀏覽器安全 OAuth 橋接
+  if (window.VINNativeBridge && typeof window.VINNativeBridge.isNative === 'function' && window.VINNativeBridge.isNative()) {
+    try {
+      updateSyncStatus('syncing', '正在透過系統瀏覽器進行 Google 授權...');
+      const authResp = await window.VINNativeBridge.requestGoogleAccessToken({
+        clientId: state.clientId,
+        hint: targetEmail,
+        prompt: 'select_account'
+      });
+      if (authResp && authResp.access_token) {
+        state.accessToken = authResp.access_token;
+        localStorage.setItem('cloudnotes_access_token', authResp.access_token);
+        localStorage.setItem('cloudnotes_authorized', 'true');
+        const expiresIn = authResp.expires_in ? parseInt(authResp.expires_in, 10) : 3600;
+        scheduleTokenRefresh(expiresIn);
+        await onLoginSuccess();
+      }
+    } catch (nativeAuthErr) {
+      console.error('原生 Google 授權失敗:', nativeAuthErr);
+      updateSyncStatus('error', '登入失敗 (請重試)');
+      DOM.loginBtn.classList.remove('hidden');
+      DOM.userProfile.classList.add('hidden');
+      showToast(`⚠️ Google 登入未完成：${nativeAuthErr && nativeAuthErr.message ? nativeAuthErr.message : '請再試一次'}`, 4500);
+    }
+    return;
+  }
+
+  if (window.location.protocol === 'file:') {
+    showToast('⚠️ Google 登入不支援 file:// 直接開啟，請透過本機 HTTP 伺服器 (如 Live Server 或 python -m http.server 8000) 開啟網頁！', 8000);
+  }
 
   if (state.tokenClient) {
     updateSyncStatus('syncing', '正在開啟 Google 授權視窗...');
@@ -7551,8 +7620,9 @@ async function releaseWakeLock() {
   }
 }
 
-// 註冊 PWA Service Worker (支援離線與 Android 背景傳輸)
-if ('serviceWorker' in navigator) {
+// 註冊 PWA Service Worker (僅網頁版啟用；Capacitor / Tauri 原生容器直接讀取內建資產，避免協定錯誤)
+const _isNativeShellForSw = Boolean(window.VINNativeBridge && typeof window.VINNativeBridge.isNative === 'function' && window.VINNativeBridge.isNative());
+if ('serviceWorker' in navigator && !_isNativeShellForSw && (window.location.protocol === 'http:' || window.location.protocol === 'https:')) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('sw.js?v=20261102_v3.2.0', { updateViaCache: 'none' })
       .then(reg => {
@@ -20027,6 +20097,31 @@ async function openInAppCameraModal() {
   inAppCameraState.originNoteLock = captureOriginNoteLockV362();
   try { commitActiveEditorStateImmediately(); } catch (e) {}
 
+  // 📱 Android / iOS 原生 App：優先啟用系統原生相機，720P JPEG 零 OOM 直傳
+  if (window.VINNativeBridge && typeof window.VINNativeBridge.canUseNativeCamera === 'function' && window.VINNativeBridge.canUseNativeCamera()) {
+    try {
+      const photoFile = await window.VINNativeBridge.captureNativePhoto();
+      if (photoFile) {
+        const todoTarget = window._activeTodoAttachmentTarget;
+        if (todoTarget && typeof uploadFileToTodoCardSection === 'function') {
+          window._activeTodoAttachmentTarget = null;
+          showToast(`📸 已拍攝「${photoFile.name}」並加入待辦事項附件！`, 2200);
+          await uploadFileToTodoCardSection(todoTarget.cardId, todoTarget.section, photoFile);
+        } else {
+          showToast(`📸 已拍攝「${photoFile.name}」並插入筆記！`, 2200);
+          await uploadGenericFile(photoFile, inAppCameraState.originNoteLock);
+        }
+        return;
+      }
+    } catch (camErr) {
+      const msg = String(camErr && camErr.message ? camErr.message : camErr || '');
+      if (msg.toLowerCase().includes('cancel')) {
+        return;
+      }
+      console.warn('原生相機呼叫失敗，改由網頁相機/相簿接手:', camErr);
+    }
+  }
+
   try {
     const savedInstant = localStorage.getItem('lvi_camera_instant_mode');
     if (savedInstant !== null) {
@@ -30222,7 +30317,7 @@ function savePersistentActionHistory() {
         snapshotPayload: dehydrateHistoryValue(rec.snapshotPayload || null, pool, poolMap)
       }));
       return JSON.stringify({
-        version: 'v3.6.4',
+        version: 'v3.7.0',
         maxSteps: PERSISTENT_MAX_STEPS,
         historyIndex: Math.max(-1, Math.min(records.length - 1, state.historyIndex - idxOffset)),
         pool,
@@ -32707,7 +32802,7 @@ savePersistentActionHistory = function() {
     }));
 
     const fullJson = JSON.stringify({
-      version: 'v3.6.4',
+      version: 'v3.7.0',
       maxSteps: PERSISTENT_MAX_STEPS,
       historyIndex: Math.max(-1, Math.min(records.length - 1, state.historyIndex)),
       pool,
@@ -32737,7 +32832,7 @@ savePersistentActionHistory = function() {
             snapshotPayload: dehydrateHistoryValue(rec.snapshotPayload || null, subPool, subMap)
           }));
           localStorage.setItem(PERSISTENT_ACTION_HISTORY_KEY, JSON.stringify({
-            version: 'v3.6.4',
+            version: 'v3.7.0',
             maxSteps: PERSISTENT_MAX_STEPS,
             historyIndex: Math.max(-1, Math.min(subRecords.length - 1, state.historyIndex - offset)),
             pool: subPool,
@@ -43379,7 +43474,7 @@ async function saveDocLibraryIndexToDriveV361(immediate = false) {
   if (!docsFolderId) return false;
 
   const payload = JSON.stringify({
-    version: 'v3.6.4',
+    version: 'v3.7.0',
     updatedAt: Date.now(),
     docTypes: state.docTypes || DEFAULT_DOC_TYPES_V350,
     deletedDocIds: state.deletedDocIds || [],
@@ -43910,6 +44005,10 @@ function getOrCreatePersistentDeviceIdV363() {
 }
 
 function detectDeviceLabelV363() {
+  if (window.VINNativeBridge && typeof window.VINNativeBridge.isNative === 'function' && window.VINNativeBridge.isNative()) {
+    const nativeLabel = window.VINNativeBridge.getDeviceLabel();
+    if (nativeLabel) return nativeLabel;
+  }
   const ua = (navigator.userAgent || '').toLowerCase();
   let os = '未知裝置';
   if (ua.includes('android')) os = 'Android 手機';
