@@ -10853,3 +10853,80 @@ body.vin-control-revoked #redo-action-btn {
   from { opacity: 0; transform: translateY(-8px); }
   to { opacity: 1; transform: translateY(0); }
 }
+
+/* 📱 VIN NOTE v3.8.1 手機安全區防通知列遮擋與黃金比例修正 */
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+@media (max-width: 768px) {
+  /* Web / PWA / iOS：避開上方狀態列 / 瀏海與底部導覽條 */
+  html:not(.vin-native-android) header {
+    height: auto !important;
+    min-height: calc(46px + env(safe-area-inset-top, 0px)) !important;
+    padding-top: env(safe-area-inset-top, 0px) !important;
+    box-sizing: border-box !important;
+  }
+
+  html:not(.vin-native-android) #sidebar,
+  html:not(.vin-native-android) #ai-panel {
+    padding-top: env(safe-area-inset-top, 0px) !important;
+    padding-bottom: env(safe-area-inset-bottom, 0px) !important;
+  }
+
+  /* Android 原生 App：MainActivity WindowInsets 已安全框定內容區域，避免重複疊加頂/底留白 */
+  html.vin-native-android header {
+    height: 46px !important;
+    min-height: 46px !important;
+    padding-top: 0 !important;
+  }
+
+  html.vin-native-android #mobile-toolbar {
+    padding-bottom: 8px !important;
+  }
+
+  /* 頁籤導覽列維持靠左對齊與隱藏捲軸，右側「建立隨手筆記」鈕收斂比例 */
+  #view-mode-bar {
+    height: 38px !important;
+    justify-content: flex-start !important;
+    gap: 6px !important;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+
+  #view-mode-bar::-webkit-scrollbar {
+    display: none;
+  }
+
+  #view-quick-add-btn {
+    padding: 4px 8px !important;
+    font-size: 11px !important;
+    white-space: nowrap !important;
+    flex-shrink: 0 !important;
+  }
+}
+
+@media (max-width: 480px) {
+  header {
+    padding-left: 0.45rem !important;
+    padding-right: 0.45rem !important;
+    gap: 4px !important;
+  }
+
+  header > div:last-child {
+    gap: 2px !important;
+  }
+
+  header > div:last-child > * + * {
+    margin-left: 0 !important;
+  }
+
+  header > div:last-child button {
+    padding: 4px !important;
+  }
+
+  header #login-btn {
+    padding: 4px 8px !important;
+  }
+}

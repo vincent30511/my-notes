@@ -1,27 +1,27 @@
-// VIN NOTE Service Worker (v3.8.0)
+// VIN NOTE Service Worker (v3.8.1)
 // 支援離線快取、PWA 桌面安裝與自動清除舊版快取 (支援 Android / POCO X8 Pro & PC)
 
-const CACHE_NAME = 'lvi-note-cache-v3.8.0';
+const CACHE_NAME = 'lvi-note-cache-v3.8.1';
 const STATIC_ASSETS = [
   './',
   './index.html',
   './oauth_bridge.html',
-  './native_bridge.js?v=20261216_v3.8.0',
-  './storage_engine.js?v=20261216_v3.8.0',
-  './app.js?v=20261216_v3.8.0',
-  './styles.css?v=20261216_v3.8.0',
-  './manifest.json?v=20261216_v3.8.0',
-  './vendor/tailwindcss.js?v=20261216_v3.8.0',
-  './vendor/marked.min.js?v=20261216_v3.8.0',
-  './vendor/purify.min.js?v=20261216_v3.8.0',
-  './vendor/turndown.js?v=20261216_v3.8.0',
-  './vendor/heic2any.min.js?v=20261216_v3.8.0',
-  './vendor/lucide.min.js?v=20261216_v3.8.0',
-  './logo.png?v=3.8.0',
-  './icon-192.png?v=3.8.0',
-  './icon-512.png?v=3.8.0',
-  './apple-touch-icon.png?v=3.8.0',
-  './favicon.ico?v=3.8.0'
+  './native_bridge.js?v=20261216_v3.8.1',
+  './storage_engine.js?v=20261216_v3.8.1',
+  './app.js?v=20261216_v3.8.1',
+  './styles.css?v=20261216_v3.8.1',
+  './manifest.json?v=20261216_v3.8.1',
+  './vendor/tailwindcss.js?v=20261216_v3.8.1',
+  './vendor/marked.min.js?v=20261216_v3.8.1',
+  './vendor/purify.min.js?v=20261216_v3.8.1',
+  './vendor/turndown.js?v=20261216_v3.8.1',
+  './vendor/heic2any.min.js?v=20261216_v3.8.1',
+  './vendor/lucide.min.js?v=20261216_v3.8.1',
+  './logo.png?v=3.8.1',
+  './icon-192.png?v=3.8.1',
+  './icon-512.png?v=3.8.1',
+  './apple-touch-icon.png?v=3.8.1',
+  './favicon.ico?v=3.8.1'
 ];
 
 // 1. 安裝事件：立即跳過等待並預快取最新資源
@@ -29,7 +29,7 @@ self.addEventListener('install', (event) => {
   self.skipWaiting();
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => {
-      console.log('⚡ [SW v3.8.0] 預先快取核心應用資源中...');
+      console.log('⚡ [SW v3.8.1] 預先快取核心應用資源中...');
       return cache.addAll(STATIC_ASSETS).catch(err => {
         console.warn('⚠️ [SW] 部份靜態資源快取略過:', err);
       });
@@ -44,7 +44,7 @@ self.addEventListener('activate', (event) => {
       return Promise.all(
         keys.map((key) => {
           if (key !== CACHE_NAME) {
-            console.log('🧹 [SW v3.8.0] 強制清理舊版快取:', key);
+            console.log('🧹 [SW v3.8.1] 強制清理舊版快取:', key);
             return caches.delete(key);
           }
         })

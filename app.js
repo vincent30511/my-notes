@@ -1,4 +1,4 @@
-const APP_VERSION = 'v3.8.0'; // 2026.12.16 (FastStore IndexedDB 分片儲存 + 零延遲節流打字/捲動 + 筆記排序與工作區瘦身引擎)
+const APP_VERSION = 'v3.8.1'; // 2026.12.16 (Android WindowInsets 狀態列防遮擋 + 行動端比例與安全區修正)
 console.log('🚀 VIN NOTE ' + APP_VERSION + ' Initialized.');
 // 啟動時自動遷移歷史資料夾名稱至 LVI_Note
 if (localStorage.getItem('cloudnotes_folder_name') === 'DriveNotes') {
@@ -903,7 +903,7 @@ function bootLviAppOnce() {
     if (localStorage.getItem('lvi_just_upgraded') === APP_VERSION) {
       localStorage.removeItem('lvi_just_upgraded');
       setTimeout(() => {
-        showToast('🚀 已升級至 VIN NOTE ' + APP_VERSION + '（FastStore 分片儲存引擎＋零延遲節流打字＋筆記排序與瘦身整理）', 5000);
+        showToast('🚀 已升級至 VIN NOTE ' + APP_VERSION + '（手機安全區防狀態列遮擋＋行動端比例修正）', 5000);
       }, 600);
     }
   } catch (e) { console.warn('Version sync error:', e); }
@@ -922,6 +922,10 @@ function bootLviAppOnce() {
   try { setupGoogleAuth(); } catch (e) { console.error('setupGoogleAuth error:', e); }
   try { checkAiKeyStatus(); } catch (e) { console.error('checkAiKeyStatus error:', e); }
   try { renderNotesList(); } catch (e) { console.error('renderNotesList error:', e); }
+  try {
+    const viewBar = document.getElementById('view-mode-bar');
+    if (viewBar) viewBar.scrollLeft = 0;
+  } catch (e) {}
   try { initImageEditor(); } catch (e) { console.error('initImageEditor error:', e); }
   try { initInAppCameraListeners(); } catch (e) { console.error('initInAppCameraListeners error:', e); }
   try {
@@ -12112,6 +12116,12 @@ function switchView(viewName) {
     } else {
       DOM.mobileToolbar.classList.add('hidden');
     }
+  }
+
+  // 確保行動裝置預設進入編輯視圖時，頁籤列對齊最左側（「筆記編輯」完整露出）
+  if (viewName === 'editor') {
+    const viewBar = document.getElementById('view-mode-bar');
+    if (viewBar) viewBar.scrollLeft = 0;
   }
 
   // 3. 呼叫對應渲染函數
@@ -30438,7 +30448,7 @@ function savePersistentActionHistory() {
         snapshotPayload: dehydrateHistoryValue(rec.snapshotPayload || null, pool, poolMap)
       }));
       return JSON.stringify({
-        version: 'v3.8.0',
+        version: 'v3.8.1',
         maxSteps: PERSISTENT_MAX_STEPS,
         historyIndex: Math.max(-1, Math.min(records.length - 1, state.historyIndex - idxOffset)),
         pool,
@@ -32923,7 +32933,7 @@ savePersistentActionHistory = function() {
     }));
 
     const fullJson = JSON.stringify({
-      version: 'v3.8.0',
+      version: 'v3.8.1',
       maxSteps: PERSISTENT_MAX_STEPS,
       historyIndex: Math.max(-1, Math.min(records.length - 1, state.historyIndex)),
       pool,
@@ -32953,7 +32963,7 @@ savePersistentActionHistory = function() {
             snapshotPayload: dehydrateHistoryValue(rec.snapshotPayload || null, subPool, subMap)
           }));
           localStorage.setItem(PERSISTENT_ACTION_HISTORY_KEY, JSON.stringify({
-            version: 'v3.8.0',
+            version: 'v3.8.1',
             maxSteps: PERSISTENT_MAX_STEPS,
             historyIndex: Math.max(-1, Math.min(subRecords.length - 1, state.historyIndex - offset)),
             pool: subPool,
@@ -43615,7 +43625,7 @@ async function saveDocLibraryIndexToDriveV361(immediate = false) {
   if (!docsFolderId) return false;
 
   const payload = JSON.stringify({
-    version: 'v3.8.0',
+    version: 'v3.8.1',
     updatedAt: Date.now(),
     docTypes: state.docTypes || DEFAULT_DOC_TYPES_V350,
     deletedDocIds: state.deletedDocIds || [],
@@ -44849,7 +44859,7 @@ function startSessionControlMonitorV363() {
       snapshotPayload: dehydrateHistoryValue(rec.snapshotPayload || null, pool, poolMap)
     }));
     return JSON.stringify({
-      version: 'v3.8.0',
+      version: 'v3.8.1',
       maxSteps: PERSISTENT_MAX_STEPS,
       historyIndex: Math.max(-1, Math.min(records.length - 1, state.historyIndex - idxOffset)),
       pool,

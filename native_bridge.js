@@ -231,12 +231,24 @@
     return file;
   }
 
+  function markPlatformRootClass() {
+    try {
+      if (typeof document !== 'undefined' && document.documentElement && getPlatform() === 'android') {
+        document.documentElement.classList.add('vin-native-android');
+      }
+    } catch (e) {}
+  }
+
   async function initNativeUI() {
+    markPlatformRootClass();
     const p = getPlatform();
     if (p === 'android' || p === 'ios') {
       const Plugins = (getCapacitorObj() && getCapacitorObj().Plugins) || {};
       try {
         if (Plugins.StatusBar) {
+          if (typeof Plugins.StatusBar.setOverlaysWebView === 'function') {
+            await Plugins.StatusBar.setOverlaysWebView({ overlay: false });
+          }
           await Plugins.StatusBar.setBackgroundColor({ color: '#0b0e0d' });
           await Plugins.StatusBar.setStyle({ style: 'DARK' });
         }
@@ -248,6 +260,8 @@
       } catch (e) {}
     }
   }
+
+  markPlatformRootClass();
 
   window.VINNativeBridge = {
     getPlatform,
