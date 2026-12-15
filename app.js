@@ -1,4 +1,4 @@
-const APP_VERSION = 'v3.7.0'; // 2026.12.15 (三端共用離線底座 + 原生 App OAuth 與相機橋接：支援 Web / Android APK / Windows EXE)
+const APP_VERSION = 'v3.8.0'; // 2026.12.16 (FastStore IndexedDB 分片儲存 + 零延遲節流打字/捲動 + 筆記排序與工作區瘦身引擎)
 console.log('🚀 VIN NOTE ' + APP_VERSION + ' Initialized.');
 // 啟動時自動遷移歷史資料夾名稱至 LVI_Note
 if (localStorage.getItem('cloudnotes_folder_name') === 'DriveNotes') {
@@ -903,7 +903,7 @@ function bootLviAppOnce() {
     if (localStorage.getItem('lvi_just_upgraded') === APP_VERSION) {
       localStorage.removeItem('lvi_just_upgraded');
       setTimeout(() => {
-        showToast('🚀 已升級至 VIN NOTE ' + APP_VERSION + '（離線依賴完全內建化＋Android / Windows 原生橋接就緒）', 5000);
+        showToast('🚀 已升級至 VIN NOTE ' + APP_VERSION + '（FastStore 分片儲存引擎＋零延遲節流打字＋筆記排序與瘦身整理）', 5000);
       }, 600);
     }
   } catch (e) { console.warn('Version sync error:', e); }
@@ -933,9 +933,24 @@ function bootLviAppOnce() {
 }
 document.addEventListener('DOMContentLoaded', bootLviAppOnce);
 
+// ⚡ v3.8.0 rAF 合併圖示初始化，避免高頻連呼 lucide.createIcons() 造成整頁重掃與佈局卡頓
+let _lucideRafPendingV380 = false;
 function initLucide() {
-  if (window.lucide) {
-    window.lucide.createIcons();
+  if (!window.lucide) return;
+  if (_lucideRafPendingV380) return;
+  _lucideRafPendingV380 = true;
+  const runLucide = () => {
+    _lucideRafPendingV380 = false;
+    try {
+      if (document.querySelector('[data-lucide]')) {
+        window.lucide.createIcons();
+      }
+    } catch (e) {}
+  };
+  if (typeof window.requestAnimationFrame === 'function') {
+    window.requestAnimationFrame(runLucide);
+  } else {
+    setTimeout(runLucide, 0);
   }
 }
 
@@ -7391,6 +7406,42 @@ async function selectNote(noteId) {
       </div>
     `;
     initLucide();
+
+    // ⚡ v3.8.0 FastStore L2 IndexedDB 分片快取回補：非同步秒開已快取過之筆記（不影響背景雲端最新版本下載）
+    if (window.VINStorageEngine && typeof window.VINStorageEngine.getNoteContent === 'function') {
+      window.VINStorageEngine.getNoteContent(noteId).then((idbRow) => {
+        if (!idbRow) return;
+        if (state.selectNoteSeq !== mySelectSeq || !state.currentNote || state.currentNote.id !== noteId) return;
+        if (!state.isLoadingNote || state.isDirty) return;
+        const cachedBody = typeof idbRow._cachedBody === 'string' ? idbRow._cachedBody : '';
+        const cachedHtml = typeof idbRow._cachedHtml === 'string' ? idbRow._cachedHtml : '';
+        const bodyOk = cachedBody && !isSkeletonOrCorruptedContent(cachedBody);
+        const htmlOk = cachedHtml && !isSkeletonOrCorruptedContent(cachedHtml);
+        if (!bodyOk && !htmlOk) return;
+
+        noteMeta._cachedBody = bodyOk ? cachedBody : '';
+        if (htmlOk) noteMeta._cachedHtml = cachedHtml;
+        if (!noteMeta._cachedMeta && idbRow._cachedMeta) noteMeta._cachedMeta = idbRow._cachedMeta;
+
+        state.isLoadingNote = false;
+        state.isSwitchingNote = false;
+        const htmlToRender = htmlOk
+          ? cachedHtml
+          : (window.marked ? window.marked.parse(cachedBody) : cachedBody);
+        if (DOM.editor) {
+          DOM.editor.innerHTML = htmlToRender;
+          DOM.editor.dataset.activeNoteId = noteId;
+        }
+        try { enhanceAllEditorBlocks(DOM.editor); } catch (e) {}
+        try { updateToggleAllMediaBtnUI(true); } catch (e) {}
+        try { attachCodeCopyButtons(); } catch (e) {}
+        try { updateStats(); } catch (e) {}
+        try { renderOutline(); } catch (e) {}
+        state.titleBeforeEdit = DOM.noteTitle ? DOM.noteTitle.value : '';
+        state.editorSnapshotBeforeEdit = DOM.editor ? DOM.editor.innerHTML : '';
+        state.snapshotNoteId = noteId;
+      }).catch(() => {});
+    }
   }
 
   // 若為本地新建尚未取得正式雲端 ID 的筆記，直接結束載入
@@ -7719,8 +7770,28 @@ function saveLocalDraftImmediately() {
     updatedAt: nowMs,
     synced: false
   };
+  state._idbDraftsCache = state._idbDraftsCache || {};
   try {
-    localStorage.setItem(`lvi_draft_${noteKey}`, JSON.stringify(draft));
+    const draftJson = JSON.stringify(draft);
+    const hasEngine = window.VINStorageEngine && typeof window.VINStorageEngine.putNoteDraft === 'function';
+    if (hasEngine && draftJson.length > 300 * 1024) {
+      // 超大型草稿 (>300KB) 卸載至 FastStore IDB，localStorage 僅留輕量指標避免卡頓與配額溢出
+      state._idbDraftsCache[noteKey] = draft;
+      localStorage.setItem(`lvi_draft_${noteKey}`, JSON.stringify({
+        noteId: noteKey,
+        title: cleanTitle,
+        meta: currentMeta,
+        updatedAt: nowMs,
+        synced: false,
+        offloadIdb: true
+      }));
+      window.VINStorageEngine.putNoteDraft(draft);
+    } else {
+      localStorage.setItem(`lvi_draft_${noteKey}`, draftJson);
+      if (hasEngine) {
+        window.VINStorageEngine.putNoteDraft(draft);
+      }
+    }
     let queue = [];
     try {
       queue = JSON.parse(localStorage.getItem('lvi_pending_sync_queue') || '[]');
@@ -7730,6 +7801,10 @@ function saveLocalDraftImmediately() {
       localStorage.setItem('lvi_pending_sync_queue', JSON.stringify(queue));
     }
   } catch (err) {
+    if (window.VINStorageEngine && typeof window.VINStorageEngine.putNoteDraft === 'function') {
+      state._idbDraftsCache[noteKey] = draft;
+      window.VINStorageEngine.putNoteDraft(draft);
+    }
     console.warn('本機草稿寫入警告 (可能存儲空間不足):', err);
   }
 }
@@ -7737,19 +7812,35 @@ function saveLocalDraftImmediately() {
 function getLocalDraft(noteId) {
   try {
     const raw = localStorage.getItem(`lvi_draft_${noteId}`);
-    return raw ? JSON.parse(raw) : null;
-  } catch (e) {
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.offloadIdb && state._idbDraftsCache && state._idbDraftsCache[noteId]) {
+        return state._idbDraftsCache[noteId];
+      }
+      return parsed;
+    }
+    if (state._idbDraftsCache && state._idbDraftsCache[noteId]) {
+      return state._idbDraftsCache[noteId];
+    }
     return null;
+  } catch (e) {
+    return (state._idbDraftsCache && state._idbDraftsCache[noteId]) || null;
   }
 }
 
 function markLocalDraftSynced(noteId) {
   try {
+    if (state._idbDraftsCache && state._idbDraftsCache[noteId]) {
+      state._idbDraftsCache[noteId].synced = true;
+    }
     const raw = localStorage.getItem(`lvi_draft_${noteId}`);
     if (raw) {
       const draft = JSON.parse(raw);
       draft.synced = true;
       localStorage.setItem(`lvi_draft_${noteId}`, JSON.stringify(draft));
+    }
+    if (window.VINStorageEngine && typeof window.VINStorageEngine.markNoteDraftSynced === 'function') {
+      window.VINStorageEngine.markNoteDraftSynced(noteId);
     }
     let queue = [];
     try {
@@ -7895,11 +7986,19 @@ function convertHtmlToMarkdown(html) {
   } catch(e) {}
 
   if (window.TurndownService) {
-    const td = new TurndownService({
-      headingStyle: 'atx',
-      codeBlockStyle: 'fenced'
-    });
-    if (typeof td.keep === 'function') td.keep(['iframe', 'video', 'audio', 'source', 'details', 'summary', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'input', 'div', 'span', 'a', 'img', 'mark', 'button', 'svg', 'path', 'circle', 'rect', 'line', 'polyline', 'polygon', 'g']);
+    let td = (window.VINStorageEngine && typeof window.VINStorageEngine.getTurndownService === 'function')
+      ? window.VINStorageEngine.getTurndownService({ headingStyle: 'atx', codeBlockStyle: 'fenced' })
+      : null;
+    if (!td) {
+      td = new TurndownService({
+        headingStyle: 'atx',
+        codeBlockStyle: 'fenced'
+      });
+    }
+    if (!td._vinKeepConfigured && typeof td.keep === 'function') {
+      td.keep(['iframe', 'video', 'audio', 'source', 'details', 'summary', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'input', 'div', 'span', 'a', 'img', 'mark', 'button', 'svg', 'path', 'circle', 'rect', 'line', 'polyline', 'polygon', 'g']);
+      td._vinKeepConfigured = true;
+    }
     return td.turndown(cleanHtml);
   }
   return cleanHtml.replace(/<h1[^>]*>(.*?)<\/h1>/gi, '# $1\n\n')
@@ -9922,31 +10021,48 @@ function setupSidebarCategoryDragAndDrop() {
   });
 }
 
+// ⚡ v3.8.0：標題指紋比對，若標題結構未變動則跳過重複重建目錄 DOM
+let _lastOutlineSigV380 = '';
 function renderOutline() {
   if (!DOM.outlineList) return;
-  DOM.outlineList.innerHTML = '';
-
   const headings = DOM.editor.querySelectorAll('h1, h2, h3');
   if (headings.length === 0) {
-    DOM.outlineList.innerHTML = '<span class="text-gray-400 italic text-[11px]">暫無標題</span>';
+    if (_lastOutlineSigV380 !== 'EMPTY') {
+      _lastOutlineSigV380 = 'EMPTY';
+      DOM.outlineList.innerHTML = '<span class="text-gray-400 italic text-[11px]">暫無標題</span>';
+    }
     return;
   }
 
+  let sig = '';
+  for (let i = 0; i < headings.length; i++) {
+    const h = headings[i];
+    sig += `${h.tagName}:${(h.textContent || '').trim()}|`;
+  }
+  if (sig === _lastOutlineSigV380 && DOM.outlineList.children.length === headings.length) {
+    return;
+  }
+  _lastOutlineSigV380 = sig;
+
+  const frag = document.createDocumentFragment();
   headings.forEach((h, idx) => {
     const level = h.tagName.toLowerCase();
-    const text = h.innerText.trim() || `標題 ${idx + 1}`;
+    const text = (h.textContent || '').trim() || `標題 ${idx + 1}`;
     const item = document.createElement('div');
     item.className = `toc-${level} cursor-pointer hover:text-blue-500 truncate py-0.5 transition`;
     item.textContent = text;
     item.onclick = () => {
       h.scrollIntoView({ behavior: 'smooth', block: 'center' });
     };
-    DOM.outlineList.appendChild(item);
+    frag.appendChild(item);
   });
+  DOM.outlineList.innerHTML = '';
+  DOM.outlineList.appendChild(frag);
 }
 
+// ⚡ v3.8.0：改用 textContent 零強制重排計算字數與閱讀時間
 function updateStats() {
-  const text = DOM.editor.innerText || '';
+  const text = DOM.editor.textContent || '';
   const chars = text.length;
   const words = (text.match(/\S+/g) || []).length;
   const readTime = Math.ceil(words / 200) || 1;
@@ -18075,9 +18191,14 @@ function bindEvents() {
       }
     });
 
+    let _statsOutlineTimerV380 = null;
     DOM.editor.addEventListener('input', (e) => {
-      try { updateStats(); } catch(err) { console.warn(err); }
-      try { renderOutline(); } catch(err) { console.warn(err); }
+      if (_statsOutlineTimerV380) clearTimeout(_statsOutlineTimerV380);
+      _statsOutlineTimerV380 = setTimeout(() => {
+        _statsOutlineTimerV380 = null;
+        try { updateStats(); } catch(err) { console.warn(err); }
+        try { renderOutline(); } catch(err) { console.warn(err); }
+      }, 220);
       try { handleSlashMenu(e); } catch(err) { console.warn(err); }
       triggerAutoSaveDebounce();
 
@@ -18088,7 +18209,7 @@ function bindEvents() {
       if (editorInputTimer) clearTimeout(editorInputTimer);
       editorInputTimer = setTimeout(() => {
         flushPendingEditorInputHistory('✍️ 編輯筆記內文');
-      }, 650);
+      }, 1200);
     });
   }
 
@@ -30317,7 +30438,7 @@ function savePersistentActionHistory() {
         snapshotPayload: dehydrateHistoryValue(rec.snapshotPayload || null, pool, poolMap)
       }));
       return JSON.stringify({
-        version: 'v3.7.0',
+        version: 'v3.8.0',
         maxSteps: PERSISTENT_MAX_STEPS,
         historyIndex: Math.max(-1, Math.min(records.length - 1, state.historyIndex - idxOffset)),
         pool,
@@ -32802,7 +32923,7 @@ savePersistentActionHistory = function() {
     }));
 
     const fullJson = JSON.stringify({
-      version: 'v3.7.0',
+      version: 'v3.8.0',
       maxSteps: PERSISTENT_MAX_STEPS,
       historyIndex: Math.max(-1, Math.min(records.length - 1, state.historyIndex)),
       pool,
@@ -32832,7 +32953,7 @@ savePersistentActionHistory = function() {
             snapshotPayload: dehydrateHistoryValue(rec.snapshotPayload || null, subPool, subMap)
           }));
           localStorage.setItem(PERSISTENT_ACTION_HISTORY_KEY, JSON.stringify({
-            version: 'v3.7.0',
+            version: 'v3.8.0',
             maxSteps: PERSISTENT_MAX_STEPS,
             historyIndex: Math.max(-1, Math.min(subRecords.length - 1, state.historyIndex - offset)),
             pool: subPool,
@@ -43108,7 +43229,27 @@ function routeCompletedMediaToOriginNoteV354(originNoteKeyOrLock, originNoteRef,
         updatedAt: nowMs,
         synced: false
       };
-      localStorage.setItem('lvi_draft_' + effectiveKey, JSON.stringify(draftObj));
+      const draftStr = JSON.stringify(draftObj);
+      const hasEngine = window.VINStorageEngine && typeof window.VINStorageEngine.putNoteDraft === 'function';
+      if (hasEngine && draftStr.length > 300 * 1024) {
+        state._idbDraftsCache = state._idbDraftsCache || {};
+        state._idbDraftsCache[effectiveKey] = draftObj;
+        localStorage.setItem('lvi_draft_' + effectiveKey, JSON.stringify({
+          noteId: effectiveKey,
+          title: rawTitle,
+          meta,
+          updatedAt: nowMs,
+          synced: false,
+          offloadIdb: true
+        }));
+        window.VINStorageEngine.putNoteDraft(draftObj);
+      } else {
+        localStorage.setItem('lvi_draft_' + effectiveKey, draftStr);
+        if (hasEngine) window.VINStorageEngine.putNoteDraft(draftObj);
+      }
+      if (window.VINStorageEngine && typeof window.VINStorageEngine.scheduleNoteContentWrite === 'function') {
+        window.VINStorageEngine.scheduleNoteContentWrite(targetNote);
+      }
     } catch (lsErr) {}
 
     // 排入背景雲端同步佇列（只針對原筆記 A，完全不動筆記 B）
@@ -43474,7 +43615,7 @@ async function saveDocLibraryIndexToDriveV361(immediate = false) {
   if (!docsFolderId) return false;
 
   const payload = JSON.stringify({
-    version: 'v3.7.0',
+    version: 'v3.8.0',
     updatedAt: Date.now(),
     docTypes: state.docTypes || DEFAULT_DOC_TYPES_V350,
     deletedDocIds: state.deletedDocIds || [],
@@ -44529,4 +44670,378 @@ function startSessionControlMonitorV363() {
 
   // 若透過已登入狀態運作，立即啟動背景控制權監控
   startSessionControlMonitorV363();
+})();
+
+// ==========================================================================
+// 🚀 VIN NOTE v3.8.0 高效儲存、歷史節流與筆記整理引擎整合層
+// ==========================================================================
+(function initVinStorageAndOrganizerV380() {
+  const engine = window.VINStorageEngine;
+  if (!engine) return;
+
+  state._idbDraftsCache = state._idbDraftsCache || {};
+  state.notesSortMode = localStorage.getItem('vin_notes_sort_mode_v380') || 'modified';
+  state.notesRenderLimit = 60;
+
+  // 1. 統一單次建構寫入輕量化 SWR 快照（取代舊版 3 層疊加解析，並將筆記內文分片至 FastStore IDB）
+  function writeUnifiedSlimSwrV380() {
+    try {
+      if (typeof ensureDeletedCategoryItemsLoaded === 'function') ensureDeletedCategoryItemsLoaded();
+      if (typeof saveDeletedCategoryItemsToStorage === 'function') saveDeletedCategoryItemsToStorage();
+
+      const filterCat = (typeof filterOutDeletedCategoryItems === 'function')
+        ? filterOutDeletedCategoryItems
+        : ((_, arr) => arr || []);
+
+      const wsPayload = {
+        ts: Date.now(),
+        folderId: state.folderId || null,
+        mediaFolderId: state.mediaFolderId || null,
+        workspaceConfigFileId: state.workspaceConfigFileId || null,
+        categoryFolderMap: state.categoryFolderMap || {},
+        machineModels: filterCat('machine', state.machineModels || []),
+        workContents: filterCat('content', state.workContents || []),
+        urgencies: filterCat('urgency', state.urgencies || []),
+        clientsVendors: filterCat('client', state.clientsVendors || []),
+        tags: filterCat('custom', state.tags || []),
+        folders: state.folders || [],
+        deletedCategoryItems: state.deletedCategoryItems || {},
+        deletedTodoIds: state.deletedTodoIds || [],
+        todoItems: state.todoItems || [],
+        todoStatuses: state.todoStatuses || [],
+        todoHandlers: filterCat('todo_handler', state.todoHandlers || []),
+        caseItems: state.caseItems || [],
+        deletedCaseIds: state.deletedCaseIds || [],
+        user: state.user || null
+      };
+
+      engine.writeSlimSwrSnapshot({
+        swrWorkspaceKey: SWR_WORKSPACE_KEY,
+        swrNotesKey: SWR_NOTES_KEY,
+        workspacePayload: wsPayload,
+        notesList: state.notes || [],
+        isSkeletonFn: (typeof isSkeletonOrCorruptedContent === 'function') ? isSkeletonOrCorruptedContent : null,
+        safeSetLocalStorageFn: safeSetLocalStorageItem
+      });
+    } catch (err) {
+      console.warn('writeUnifiedSlimSwrV380 warning:', err);
+    }
+  }
+
+  let _v380SwrIdleHandle = null;
+  flushSwrCacheSnapshotImmediatelyV353 = function() {
+    if (_v380SwrIdleHandle) {
+      try {
+        if (typeof window.cancelIdleCallback === 'function') window.cancelIdleCallback(_v380SwrIdleHandle);
+        else clearTimeout(_v380SwrIdleHandle);
+      } catch (e) {}
+      _v380SwrIdleHandle = null;
+    }
+    writeUnifiedSlimSwrV380();
+    engine.flushPendingNoteWritesNow();
+  };
+
+  saveSwrCacheSnapshot = function() {
+    if (_v380SwrIdleHandle) return;
+    const scheduleIdle = (typeof window.requestIdleCallback === 'function')
+      ? ((fn, ms) => window.requestIdleCallback(fn, { timeout: ms || 1200 }))
+      : ((fn, ms) => setTimeout(fn, ms || 350));
+    _v380SwrIdleHandle = scheduleIdle(() => {
+      _v380SwrIdleHandle = null;
+      if (state.isImeComposing || (Date.now() - (state.lastEditorKeyActivityAt || 0)) < 500) {
+        setTimeout(() => saveSwrCacheSnapshot(), 600);
+        return;
+      }
+      writeUnifiedSlimSwrV380();
+    }, 1200);
+  };
+
+  // 2. 啟動水合時非同步補全 IndexedDB 筆記內文、卸載草稿與舊版 SWR 遷移
+  const _origHydrateV380 = typeof hydrateFromSwrCacheOnBoot === 'function' ? hydrateFromSwrCacheOnBoot : null;
+  async function hydrateAsyncFastStoreV380() {
+    try {
+      await engine.hydrateNotesFromFastStore({
+        notesList: state.notes || [],
+        swrNotesKey: SWR_NOTES_KEY,
+        isSkeletonFn: (typeof isSkeletonOrCorruptedContent === 'function') ? isSkeletonOrCorruptedContent : null,
+        safeJsonParseFn: safeJsonParse,
+        safeSetLocalStorageFn: safeSetLocalStorageItem
+      });
+      const allDrafts = await engine.getAllNoteDrafts();
+      if (Array.isArray(allDrafts)) {
+        for (let i = 0; i < allDrafts.length; i++) {
+          const d = allDrafts[i];
+          if (d && (d.noteId || d.id)) {
+            const idKey = String(d.noteId || d.id);
+            state._idbDraftsCache[idKey] = d;
+          }
+        }
+      }
+
+      // 從 lvi_action_history_db_v299 單例 IDB 補回完整 100 步持久化歷史（避免 localStorage 僅保留 12 步造成重啟失憶）
+      if (typeof engine.readHistoryFromSingletonIDB === 'function' && !state.isDirty) {
+        const rawHistIdb = await engine.readHistoryFromSingletonIDB(
+          PERSISTENT_HISTORY_IDB_NAME,
+          PERSISTENT_HISTORY_IDB_STORE,
+          'latest'
+        );
+        if (rawHistIdb) {
+          const parsedHist = safeJsonParse(rawHistIdb, null);
+          const curLen = Array.isArray(state.actionHistory) ? state.actionHistory.length : 0;
+          if (parsedHist && Array.isArray(parsedHist.records) && parsedHist.records.length > curLen) {
+            const pool = Array.isArray(parsedHist.pool) ? parsedHist.pool : [];
+            let records = parsedHist.records.map(r => {
+              const rehydratedPayload = rehydrateHistoryValue(r.snapshotPayload || null, pool);
+              const item = {
+                id: r.id || ('act_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6)),
+                time: r.timeIso ? new Date(r.timeIso) : new Date(),
+                timeIso: r.timeIso || new Date().toISOString(),
+                timeStr: r.timeStr || '',
+                fullTimeStr: r.fullTimeStr || r.timeStr || '',
+                type: r.type || 'edit_content',
+                title: r.title || '歷史動作',
+                subtitle: r.subtitle || '',
+                noteId: r.noteId || null,
+                isDeletion: Boolean(r.isDeletion),
+                deletedDetail: r.deletedDetail || '',
+                snapshotPayload: rehydratedPayload
+              };
+              return bindRehydratedUndoRedoHandlers(item);
+            });
+            let idx = typeof parsedHist.historyIndex === 'number' ? parsedHist.historyIndex : (records.length - 1);
+            if (records.length > PERSISTENT_MAX_STEPS) {
+              const overflow = records.length - PERSISTENT_MAX_STEPS;
+              records = records.slice(overflow);
+              idx = idx - overflow;
+            }
+            state.actionHistory = records;
+            state.historyIndex = Math.max(-1, Math.min(records.length - 1, idx));
+            if (typeof updateHistoryUI === 'function') updateHistoryUI();
+          }
+        }
+      }
+    } catch (err) {
+      console.warn('hydrateAsyncFastStoreV380 warning:', err);
+    }
+  }
+
+  hydrateFromSwrCacheOnBoot = function() {
+    if (_origHydrateV380) _origHydrateV380();
+    hydrateAsyncFastStoreV380();
+  };
+  hydrateAsyncFastStoreV380();
+
+  // 3. 動作歷史紀錄節流寫入（1500ms + idle），以單例 IDB 儲存完整 100 步、localStorage 僅留 <=12 步/350KB 輕量熱備
+  function buildDehydratedHistoryJsonV380(historySlice, idxOffset) {
+    const pool = [];
+    const poolMap = new Map();
+    const records = historySlice.map(rec => ({
+      id: rec.id,
+      timeIso: rec.time instanceof Date ? rec.time.toISOString() : (rec.timeIso || new Date().toISOString()),
+      timeStr: rec.timeStr || '',
+      fullTimeStr: rec.fullTimeStr || rec.timeStr || '',
+      type: rec.type || 'edit_content',
+      title: rec.title || '',
+      subtitle: rec.subtitle || '',
+      noteId: rec.noteId || null,
+      isDeletion: Boolean(rec.isDeletion),
+      deletedDetail: rec.deletedDetail || '',
+      snapshotPayload: dehydrateHistoryValue(rec.snapshotPayload || null, pool, poolMap)
+    }));
+    return JSON.stringify({
+      version: 'v3.8.0',
+      maxSteps: PERSISTENT_MAX_STEPS,
+      historyIndex: Math.max(-1, Math.min(records.length - 1, state.historyIndex - idxOffset)),
+      pool,
+      records
+    });
+  }
+
+  function commitPersistentHistoryV380() {
+    try {
+      if (!Array.isArray(state.actionHistory)) return;
+      if (state.actionHistory.length > PERSISTENT_MAX_STEPS) {
+        const overflow = state.actionHistory.length - PERSISTENT_MAX_STEPS;
+        state.actionHistory.splice(0, overflow);
+        state.historyIndex = Math.max(-1, state.historyIndex - overflow);
+      }
+
+      const fullJson = buildDehydratedHistoryJsonV380(state.actionHistory, 0);
+      engine.writeHistoryToSingletonIDB(
+        PERSISTENT_HISTORY_IDB_NAME,
+        PERSISTENT_HISTORY_IDB_STORE,
+        'latest',
+        fullJson
+      );
+
+      // localStorage 僅保留最新最多 12 步且總長度不超過 350KB，消除同步卡頓與 Quota 風險
+      let keep = Math.min(12, state.actionHistory.length);
+      while (keep >= 1) {
+        const offset = state.actionHistory.length - keep;
+        const slimJson = buildDehydratedHistoryJsonV380(state.actionHistory.slice(offset), offset);
+        if (slimJson.length <= 350000 || keep === 1) {
+          try {
+            localStorage.setItem(PERSISTENT_ACTION_HISTORY_KEY, slimJson);
+          } catch (quotaErr) {}
+          break;
+        }
+        keep = Math.max(1, Math.floor(keep / 2));
+      }
+    } catch (err) {
+      console.warn('commitPersistentHistoryV380 warning:', err);
+    }
+  }
+
+  savePersistentActionHistory = function() {
+    if (!Array.isArray(state.actionHistory)) return;
+    if (state.actionHistory.length > PERSISTENT_MAX_STEPS) {
+      const overflow = state.actionHistory.length - PERSISTENT_MAX_STEPS;
+      state.actionHistory.splice(0, overflow);
+      state.historyIndex = Math.max(-1, state.historyIndex - overflow);
+    }
+    engine.schedulePersistentHistorySave(commitPersistentHistoryV380, 1500);
+  };
+
+  window.flushPersistentActionHistoryImmediatelyV380 = function() {
+    engine.flushPersistentHistoryNow();
+  };
+
+  // 4. 側邊欄筆記列表高效能升級：DocumentFragment 單次批次插入 + 排序 + >60 篇分頁載入
+  const _origRenderNotesListV380 = typeof renderNotesList === 'function' ? renderNotesList : null;
+  if (_origRenderNotesListV380 && DOM.notesList) {
+    renderNotesList = function() {
+      const sortMode = state.notesSortMode || 'modified';
+      if (Array.isArray(state.notes) && state.notes.length > 1) {
+        state.notes = engine.sortNotesList(state.notes, sortMode, {
+          todoItems: state.todoItems,
+          caseItems: state.caseItems
+        });
+      }
+
+      const origAppend = DOM.notesList.appendChild.bind(DOM.notesList);
+      const capturedItems = [];
+      let intercepting = true;
+
+      DOM.notesList.appendChild = function(node) {
+        if (intercepting) {
+          capturedItems.push(node);
+          return node;
+        }
+        return origAppend(node);
+      };
+
+      try {
+        _origRenderNotesListV380.apply(this, arguments);
+      } finally {
+        intercepting = false;
+        delete DOM.notesList.appendChild;
+      }
+
+      if (capturedItems.length === 0) return;
+
+      if (sortMode === 'title' && capturedItems.length > 1) {
+        capturedItems.sort((a, b) => {
+          const ap = a.textContent.includes('📌') ? 1 : 0;
+          const bp = b.textContent.includes('📌') ? 1 : 0;
+          if (ap !== bp) return bp - ap;
+          const at = (a.querySelector('.truncate, .font-semibold') || a).textContent.trim();
+          const bt = (b.querySelector('.truncate, .font-semibold') || b).textContent.trim();
+          return at.localeCompare(bt, 'zh-Hant-TW');
+        });
+      } else if (sortMode === 'urgency' && capturedItems.length > 1) {
+        const scoreEl = (el) => {
+          const t = el.textContent || '';
+          if (t.includes('特急')) return 500;
+          if (t.includes('高急迫')) return 400;
+          if (t.includes('常規')) return 300;
+          if (t.includes('低急迫')) return 200;
+          if (t.includes('一般筆記')) return 100;
+          return 0;
+        };
+        capturedItems.sort((a, b) => {
+          const ap = a.textContent.includes('📌') ? 1 : 0;
+          const bp = b.textContent.includes('📌') ? 1 : 0;
+          if (ap !== bp) return bp - ap;
+          return scoreEl(b) - scoreEl(a);
+        });
+      }
+
+      const searchVal = DOM.searchInput ? DOM.searchInput.value.trim() : '';
+      const limit = searchVal ? capturedItems.length : (state.notesRenderLimit || 60);
+      const sliceEnd = Math.min(limit, capturedItems.length);
+      const frag = document.createDocumentFragment();
+      for (let i = 0; i < sliceEnd; i++) {
+        frag.appendChild(capturedItems[i]);
+      }
+
+      if (capturedItems.length > sliceEnd) {
+        const remain = capturedItems.length - sliceEnd;
+        const moreBtn = document.createElement('button');
+        moreBtn.id = 'btn-load-more-notes-v380';
+        moreBtn.type = 'button';
+        moreBtn.className = 'w-full py-2 mt-1 rounded-lg text-[11px] font-medium text-blue-600 dark:text-blue-400 bg-blue-50/70 dark:bg-blue-950/30 hover:bg-blue-100 dark:hover:bg-blue-950/60 border border-blue-200/60 dark:border-blue-800/40 transition cursor-pointer';
+        moreBtn.textContent = `顯示更多筆記（尚餘 ${remain} 篇）`;
+        moreBtn.onclick = () => {
+          state.notesRenderLimit = (state.notesRenderLimit || 60) + 60;
+          renderNotesList();
+        };
+        frag.appendChild(moreBtn);
+      }
+
+      origAppend(frag);
+    };
+  }
+
+  // 5. 公開筆記整理與瘦身函式 & 綁定側欄排序與整理按鈕
+  window.runNoteWorkspaceCleanupV380 = async function(silent = false) {
+    const report = await engine.runNoteWorkspaceCleanupV380({
+      notesList: state.notes || [],
+      swrNotesKey: SWR_NOTES_KEY,
+      draftPrefix: 'lvi_draft_',
+      isSkeletonFn: (typeof isSkeletonOrCorruptedContent === 'function') ? isSkeletonOrCorruptedContent : null,
+      safeJsonParseFn: safeJsonParse,
+      safeSetLocalStorageFn: safeSetLocalStorageItem,
+      sanitizeCategoriesFn: (typeof sanitizeAndPurgeCategoryCaches === 'function') ? sanitizeAndPurgeCategoryCaches : null
+    });
+
+    writeUnifiedSlimSwrV380();
+    if (typeof renderNotesList === 'function') renderNotesList();
+
+    if (!silent && typeof showToast === 'function') {
+      const kb = Math.max(0, Math.round((report.freedBytesApprox || 0) / 1024));
+      showToast(
+        `✨ 整理完成：遷入 FastStore ${report.migratedSwrBodies} 篇、清理已同步舊草稿 ${report.cleanedSyncedDrafts} 筆、去重 ${report.dedupedNotes} 篇（釋放約 ${kb} KB，未同步資料 100% 保留）`,
+        4500
+      );
+    }
+    return report;
+  };
+
+  function bindSidebarOrganizerControlsV380() {
+    const sortSel = document.getElementById('notes-sort-select');
+    if (sortSel && !sortSel._boundV380) {
+      sortSel._boundV380 = true;
+      sortSel.value = state.notesSortMode || 'modified';
+      sortSel.addEventListener('change', () => {
+        state.notesSortMode = sortSel.value || 'modified';
+        state.notesRenderLimit = 60;
+        try { localStorage.setItem('vin_notes_sort_mode_v380', state.notesSortMode); } catch (e) {}
+        if (typeof renderNotesList === 'function') renderNotesList();
+      });
+    }
+
+    const organizeBtn = document.getElementById('btn-organize-notes-v380');
+    if (organizeBtn && !organizeBtn._boundV380) {
+      organizeBtn._boundV380 = true;
+      organizeBtn.addEventListener('click', () => {
+        window.runNoteWorkspaceCleanupV380(false);
+      });
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', bindSidebarOrganizerControlsV380);
+  } else {
+    bindSidebarOrganizerControlsV380();
+  }
 })();

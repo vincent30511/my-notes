@@ -1,5 +1,5 @@
 {
-  "name": "VIN NOTE 雲端工作筆記 (v3.7.0)",
+  "name": "VIN NOTE 雲端工作筆記 (v3.8.0)",
   "short_name": "VIN NOTE",
   "description": "VIN NOTE 100% Google Drive 純雲端真實源工作筆記系統",
   "start_url": "./index.html",
@@ -31,7 +31,7 @@
       "purpose": "any"
     }
   ],
-  "version": "v3.7.0",
+  "version": "v3.8.0",
   "share_target": {
     "action": "./index.html",
     "method": "GET",
