@@ -1,20 +1,20 @@
-// VIN NOTE Service Worker (v5.0.0)
-const CACHE_NAME = 'lvi-note-cache-v5.0.0';
+// VIN NOTE Service Worker (v5.1.0)
+const CACHE_NAME = 'lvi-note-cache-v5.1.0';
 const STATIC_ASSETS = [
   "./",
   "./index.html",
   "./oauth_bridge.html",
-  "./native_bridge.js?v=v5.0.0",
-  "./manifest.json?v=v5.0.0",
-  "./logo.png?v=5.0.0",
-  "./icon-192.png?v=5.0.0",
-  "./icon-512.png?v=5.0.0",
-  "./apple-touch-icon.png?v=5.0.0",
-  "./favicon.ico?v=5.0.0",
+  "./native_bridge.js?v=v5.1.0",
+  "./manifest.json?v=v5.1.0",
+  "./logo.png?v=5.1.0",
+  "./icon-192.png?v=5.1.0",
+  "./icon-512.png?v=5.1.0",
+  "./apple-touch-icon.png?v=5.1.0",
+  "./favicon.ico?v=5.1.0",
   "./assets/codec-DUqM1IKb.js",
   "./assets/heic2any-DqAVZePU.js",
-  "./assets/index-CdLlT4Lt.css",
-  "./assets/index-DcXa6OgX.js",
+  "./assets/index-Bt4bzGCa.css",
+  "./assets/index-FBRcdoTs.js",
   "./assets/vendor-CAQ3wcX3.js"
 ];
 
