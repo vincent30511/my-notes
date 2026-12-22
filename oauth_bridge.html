@@ -68,7 +68,9 @@
       border-color: rgba(248, 113, 113, 0.4);
       color: #fca5a5;
     }
-    button.primary {
+    button.primary,
+    a.primary-link {
+      display: block;
       width: 100%;
       padding: 12px 18px;
       border: 1px solid rgba(110, 185, 142, 0.5);
@@ -77,16 +79,43 @@
       color: #ffffff;
       font-size: 14.5px;
       font-weight: 700;
+      text-decoration: none;
+      text-align: center;
       cursor: pointer;
       transition: transform 0.15s ease, filter 0.15s ease;
     }
-    button.primary:hover:not(:disabled) {
+    button.primary:hover:not(:disabled),
+    a.primary-link:hover {
       filter: brightness(1.1);
       transform: translateY(-1px);
     }
     button.primary:disabled {
       opacity: 0.55;
       cursor: not-allowed;
+    }
+    a.secondary-link {
+      display: block;
+      margin-top: 10px;
+      padding: 9px 14px;
+      border-radius: 10px;
+      border: 1px solid rgba(110, 185, 142, 0.25);
+      color: #9ae2ba;
+      font-size: 12.5px;
+      text-decoration: none;
+      background: rgba(45, 138, 92, 0.08);
+    }
+    button.secondary-btn {
+      display: block;
+      width: 100%;
+      margin-top: 10px;
+      padding: 10px 14px;
+      border-radius: 10px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.05);
+      color: #e2e8e4;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
     }
     .meta {
       margin-top: 14px;
@@ -99,9 +128,14 @@
   <div class="card">
     <img src="icon-192.png" alt="VIN NOTE" class="logo" onerror="this.style.display='none'">
     <h1>VIN NOTE 安全帳號授權</h1>
-    <p class="desc">透過系統瀏覽器完成 Google Drive、Tasks 與 Calendar 授權後，將自動安全導回 VIN NOTE App。</p>
+    <p class="desc">透過系統瀏覽器完成 Google Drive 授權後，將自動安全導回 VIN NOTE App。</p>
     <div id="status-box" class="status-box">正在準備 Google 授權元件...</div>
     <button id="auth-btn" class="primary" type="button" disabled>前往 Google 授權登入</button>
+    <div id="return-panel" style="display:none;margin-top:12px;">
+      <a id="return-app-link" class="primary-link" href="#">立即返回 VIN NOTE App</a>
+      <a id="return-scheme-link" class="secondary-link" href="#">改用 vinnote:// 直接開啟 App</a>
+      <button id="copy-token-btn" class="secondary-btn" type="button">📋 複製授權碼（手動切回 App 自動完成登入）</button>
+    </div>
     <div class="meta">憑證與檔案全程直連您的 Google 雲端硬碟</div>
   </div>
 
@@ -109,10 +143,14 @@
     (function () {
       const DEFAULT_CLIENT_ID = '582047821145-ekcolq9q6at8p1r5308ia2jer44a7g1a.apps.googleusercontent.com';
       const DEFAULT_EMAIL = 'vincent30511@gmail.com';
-      const SCOPES = 'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/tasks https://www.googleapis.com/auth/calendar';
+      const SCOPES = 'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email';
 
       const statusBox = document.getElementById('status-box');
       const authBtn = document.getElementById('auth-btn');
+      const returnPanel = document.getElementById('return-panel');
+      const returnAppLink = document.getElementById('return-app-link');
+      const returnSchemeLink = document.getElementById('return-scheme-link');
+      const copyTokenBtn = document.getElementById('copy-token-btn');
       const params = new URLSearchParams(window.location.search);
 
       const returnTo = (params.get('return_to') || '').trim();
@@ -133,6 +171,39 @@
         statusBox.className = 'status-box' + (cls ? ' ' + cls : '');
       }
 
+      function copyTextFallback(text) {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          return navigator.clipboard.writeText(text).catch(function () {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.focus();
+            ta.select();
+            document.execCommand('copy');
+            document.body.removeChild(ta);
+          });
+        }
+        return new Promise(function (resolve, reject) {
+          try {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.focus();
+            ta.select();
+            const ok = document.execCommand('copy');
+            document.body.removeChild(ta);
+            if (ok) resolve();
+            else reject(new Error('copy_failed'));
+          } catch (err) {
+            reject(err);
+          }
+        });
+      }
+
       if (!isAllowedReturnTo(returnTo)) {
         setStatus('❌ 安全驗證失敗：無效或不允許的回呼位址 (return_to)。', 'err');
         authBtn.disabled = true;
@@ -141,23 +212,10 @@
 
       let tokenClient = null;
       let autoTriggered = false;
-
-      function deliverSuccess(resp) {
-        const hashParams = new URLSearchParams();
-        hashParams.set('access_token', resp.access_token);
-        hashParams.set('expires_in', String(resp.expires_in || 3600));
-        if (reqState) hashParams.set('state', reqState);
-
-        const targetUrl = returnTo + '#' + hashParams.toString();
-        setStatus('✅ 授權完成，正在返回 VIN NOTE App（您也可以直接切回 App）...', 'ok');
-        authBtn.textContent = '重新導回 VIN NOTE App';
-        authBtn.disabled = false;
-        authBtn.onclick = function () { window.location.href = targetUrl; };
-        window.location.href = targetUrl;
-      }
+      let authSucceeded = false;
 
       function startAuth() {
-        if (!tokenClient) return;
+        if (!tokenClient || authSucceeded) return;
         setStatus('⏳ 請在彈出的 Google 視窗中選擇帳號並確認授權...', '');
         try {
           tokenClient.requestAccessToken({
@@ -167,6 +225,55 @@
         } catch (err) {
           setStatus('⚠️ 無法開啟授權彈窗：' + (err && err.message ? err.message : err) + '，請再按一次下方按鈕。', 'err');
         }
+      }
+
+      function deliverSuccess(resp) {
+        authSucceeded = true;
+        authBtn.removeEventListener('click', startAuth);
+        authBtn.style.display = 'none';
+        authBtn.disabled = true;
+
+        const hashParams = new URLSearchParams();
+        hashParams.set('access_token', resp.access_token);
+        hashParams.set('expires_in', String(resp.expires_in || 3600));
+        if (reqState) hashParams.set('state', reqState);
+        const queryStr = hashParams.toString();
+
+        returnPanel.style.display = 'block';
+
+        if (/^http:\/\/127\.0\.0\.1:\d{2,5}\/callback$/.test(returnTo)) {
+          const targetUrl = returnTo + '#' + queryStr;
+          returnAppLink.href = targetUrl;
+          returnAppLink.textContent = '返回 VIN NOTE 桌面版';
+          returnSchemeLink.style.display = 'none';
+          copyTokenBtn.style.display = 'none';
+          setStatus('✅ 授權完成，正在返回 VIN NOTE 桌面版（您也可以直接切回程式）...', 'ok');
+          try { window.location.href = targetUrl; } catch (e) {}
+          return;
+        }
+
+        // Android / iOS 原生 App：同時準備 Chrome Intent 連結、vinnote:// 連結與剪貼簿備援
+        const customSchemeUrl = returnTo + '?' + queryStr;
+        const androidIntentUrl = 'intent://oauth-callback?' + queryStr + '#Intent;scheme=vinnote;package=com.vincent.vinnote;action=android.intent.action.VIEW;category=android.intent.category.BROWSABLE;end';
+        const isAndroid = /Android/i.test(navigator.userAgent || '');
+
+        returnAppLink.href = isAndroid ? androidIntentUrl : customSchemeUrl;
+        returnAppLink.textContent = '立即返回 VIN NOTE App';
+        returnSchemeLink.style.display = isAndroid ? 'block' : 'none';
+        returnSchemeLink.href = customSchemeUrl;
+        copyTokenBtn.style.display = 'block';
+        copyTokenBtn.onclick = function () {
+          copyTextFallback(customSchemeUrl).then(function () {
+            setStatus('✅ 已複製授權碼！請直接切回 VIN NOTE App，系統將自動完成登入。', 'ok');
+          }).catch(function () {
+            setStatus('⚠️ 瀏覽器阻擋自動複製，請點擊上方綠色按鈕返回 App。', 'err');
+          });
+        };
+
+        setStatus('✅ Google 授權成功！若未自動返回 App，請點擊下方綠色按鈕「立即返回 VIN NOTE App」。', 'ok');
+        try {
+          window.location.href = isAndroid ? androidIntentUrl : customSchemeUrl;
+        } catch (e) {}
       }
 
       function initGsi() {

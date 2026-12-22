@@ -2,12 +2,14 @@
  * VIN NOTE 原生跨平台橋接層 (Web / Android Capacitor / Windows Tauri)
  * 職責：
  * 1. 偵測目前執行環境 (web / android / windows)
- * 2. 提供系統瀏覽器安全 Google OAuth 橋接（避免 WebView 被 Google 封鎖）
+ * 2. 提供系統瀏覽器安全 Google OAuth 橋接（避免 WebView 被 Google 封鎖，並支援 intent:// / ?query / #hash / 剪貼簿自動接續）
  * 3. 提供 Android 原生 720P 相機拍攝轉 File 物件與狀態列沉浸式設定
  */
 (function () {
   const DEFAULT_BRIDGE_URL = 'https://vincent30511.github.io/my-notes/oauth_bridge.html';
   const ANDROID_OAUTH_RETURN_URL = 'vinnote://oauth-callback';
+
+  let activeManualCallbackConsumer = null;
 
   function getCapacitorObj() {
     return (typeof window !== 'undefined' && window.Capacitor) ? window.Capacitor : null;
@@ -68,23 +70,55 @@
     }
   }
 
+  /**
+   * 同時解析 ?query 與 #hash（並排除 Android #Intent;... 區段），確保所有回呼格式皆正確讀取
+   */
   function parseOAuthCallbackUrl(urlStr) {
     try {
-      const hashIdx = urlStr.indexOf('#');
-      const queryIdx = urlStr.indexOf('?');
-      const fragment = hashIdx !== -1
-        ? urlStr.slice(hashIdx + 1)
-        : (queryIdx !== -1 ? urlStr.slice(queryIdx + 1) : '');
-      const sp = new URLSearchParams(fragment);
+      const raw = String(urlStr || '').trim();
+      const hashIdx = raw.indexOf('#');
+      const queryIdx = raw.indexOf('?');
+
+      let queryPart = '';
+      if (queryIdx !== -1) {
+        const queryEnd = hashIdx !== -1 && hashIdx > queryIdx ? hashIdx : raw.length;
+        queryPart = raw.slice(queryIdx + 1, queryEnd);
+      }
+
+      let hashPart = '';
+      if (hashIdx !== -1) {
+        const afterHash = raw.slice(hashIdx + 1);
+        if (!/^Intent;/i.test(afterHash)) {
+          hashPart = afterHash;
+        }
+      }
+
+      const qp = new URLSearchParams(queryPart);
+      const hp = new URLSearchParams(hashPart);
+      const pick = (k) => hp.get(k) || qp.get(k) || '';
+
+      let directToken = pick('access_token');
+      // 支援使用者手動貼上純 access_token 字串（以 ya29. 開頭）
+      if (!directToken && /^ya29\./.test(raw)) {
+        directToken = raw;
+      }
+
       return {
-        access_token: sp.get('access_token') || '',
-        expires_in: parseInt(sp.get('expires_in') || '3600', 10) || 3600,
-        state: sp.get('state') || '',
-        error: sp.get('error') || ''
+        access_token: directToken,
+        expires_in: parseInt(pick('expires_in') || '3600', 10) || 3600,
+        state: pick('state'),
+        error: pick('error')
       };
     } catch (e) {
       return { access_token: '', expires_in: 3600, state: '', error: 'parse_error' };
     }
+  }
+
+  function submitManualOAuthCallback(rawText) {
+    if (typeof activeManualCallbackConsumer === 'function') {
+      return Boolean(activeManualCallbackConsumer(String(rawText || ''), true));
+    }
+    return false;
   }
 
   async function requestGoogleAccessToken(options = {}) {
@@ -128,21 +162,81 @@
         throw new Error('缺少 Capacitor App 外掛，無法接收 OAuth 回呼');
       }
 
-      const authUrl = `${bridgeUrl}?return_to=${encodeURIComponent(ANDROID_OAUTH_RETURN_URL)}&state=${encodeURIComponent(nonce)}&client_id=${encodeURIComponent(clientId)}&hint=${encodeURIComponent(hint)}&prompt=${encodeURIComponent(promptMode)}`;
+      const sep = bridgeUrl.includes('?') ? '&' : '?';
+      const authUrl = `${bridgeUrl}${sep}return_to=${encodeURIComponent(ANDROID_OAUTH_RETURN_URL)}&state=${encodeURIComponent(nonce)}&client_id=${encodeURIComponent(clientId)}&hint=${encodeURIComponent(hint)}&prompt=${encodeURIComponent(promptMode)}&_t=${Date.now()}`;
 
       return await new Promise(async (resolve, reject) => {
         let settled = false;
-        let listenerHandle = null;
+        let urlListenerHandle = null;
+        let stateListenerHandle = null;
+
+        const onVisibilityChange = () => {
+          if (!document.hidden && !settled) {
+            void probeResumeSources();
+          }
+        };
 
         const cleanup = async () => {
+          activeManualCallbackConsumer = null;
           clearTimeout(timeoutId);
-          if (listenerHandle && typeof listenerHandle.remove === 'function') {
-            try { await listenerHandle.remove(); } catch (e) {}
+          document.removeEventListener('visibilitychange', onVisibilityChange);
+          if (urlListenerHandle && typeof urlListenerHandle.remove === 'function') {
+            try { await urlListenerHandle.remove(); } catch (e) {}
+          }
+          if (stateListenerHandle && typeof stateListenerHandle.remove === 'function') {
+            try { await stateListenerHandle.remove(); } catch (e) {}
           }
           if (BrowserPlugin && typeof BrowserPlugin.close === 'function') {
             try { await BrowserPlugin.close(); } catch (e) {}
           }
         };
+
+        const tryConsumeCallbackUrl = (rawUrl, allowManualWithoutScheme = false) => {
+          if (settled || !rawUrl) return false;
+          const str = String(rawUrl).trim();
+          const lower = str.toLowerCase();
+          const looksLikeCallback =
+            lower.includes(ANDROID_OAUTH_RETURN_URL) ||
+            lower.includes('access_token=') ||
+            (allowManualWithoutScheme && /^ya29\./.test(str));
+          if (!looksLikeCallback) return false;
+
+          const parsed = parseOAuthCallbackUrl(str);
+          if (parsed.state && parsed.state !== nonce) return false;
+          if (!parsed.error && !parsed.access_token) return false;
+
+          settled = true;
+          void cleanup();
+
+          if (parsed.error) {
+            reject(new Error(parsed.error));
+          } else {
+            resolve({
+              access_token: parsed.access_token,
+              expires_in: parsed.expires_in
+            });
+          }
+          return true;
+        };
+
+        const probeResumeSources = async () => {
+          if (settled) return;
+          if (typeof AppPlugin.getLaunchUrl === 'function') {
+            try {
+              const launch = await AppPlugin.getLaunchUrl();
+              if (launch && launch.url && tryConsumeCallbackUrl(launch.url)) return;
+            } catch (e) {}
+          }
+          if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
+            try {
+              const clip = await navigator.clipboard.readText();
+              if (clip && tryConsumeCallbackUrl(clip, false)) return;
+            } catch (e) {}
+          }
+        };
+
+        activeManualCallbackConsumer = tryConsumeCallbackUrl;
+        document.addEventListener('visibilitychange', onVisibilityChange);
 
         const timeoutId = setTimeout(async () => {
           if (settled) return;
@@ -152,26 +246,14 @@
         }, 180000);
 
         try {
-          listenerHandle = await AppPlugin.addListener('appUrlOpen', async (event) => {
-            if (settled) return;
+          urlListenerHandle = await AppPlugin.addListener('appUrlOpen', (event) => {
             const incomingUrl = (event && event.url) ? String(event.url) : '';
-            if (!incomingUrl.startsWith(ANDROID_OAUTH_RETURN_URL)) return;
+            tryConsumeCallbackUrl(incomingUrl);
+          });
 
-            const parsed = parseOAuthCallbackUrl(incomingUrl);
-            if (parsed.state && parsed.state !== nonce) return;
-
-            settled = true;
-            await cleanup();
-
-            if (parsed.error) {
-              reject(new Error(parsed.error));
-            } else if (parsed.access_token) {
-              resolve({
-                access_token: parsed.access_token,
-                expires_in: parsed.expires_in
-              });
-            } else {
-              reject(new Error('Google 授權未回傳憑證'));
+          stateListenerHandle = await AppPlugin.addListener('appStateChange', (state) => {
+            if (state && state.isActive && !settled) {
+              void probeResumeSources();
             }
           });
 
@@ -268,6 +350,8 @@
     isNative,
     getDeviceLabel,
     requestGoogleAccessToken,
+    submitManualOAuthCallback,
+    parseOAuthCallbackUrl,
     canUseNativeCamera,
     captureNativePhoto,
     initNativeUI,

@@ -1,31 +1,30 @@
-// VIN NOTE Service Worker (v6.1.0)
-const CACHE_NAME = 'lvi-note-cache-v6.1.0';
+// VIN NOTE Service Worker (v6.1.1)
+const CACHE_NAME = 'lvi-note-cache-v6.1.1';
 const STATIC_ASSETS = [
   "./",
   "./index.html",
-  "./oauth_bridge.html",
-  "./native_bridge.js?v=v6.1.0",
-  "./manifest.json?v=v6.1.0",
-  "./logo.png?v=6.1.0",
-  "./icon-192.png?v=6.1.0",
-  "./icon-512.png?v=6.1.0",
-  "./apple-touch-icon.png?v=6.1.0",
-  "./favicon.ico?v=6.1.0",
-  "./assets/CasesView-BAxEALtn.js",
+  "./native_bridge.js?v=v6.1.1",
+  "./manifest.json?v=v6.1.1",
+  "./logo.png?v=6.1.1",
+  "./icon-192.png?v=6.1.1",
+  "./icon-512.png?v=6.1.1",
+  "./apple-touch-icon.png?v=6.1.1",
+  "./favicon.ico?v=6.1.1",
+  "./assets/CasesView-s2fw7K1X.js",
   "./assets/codec-CzfAVcsh.js",
-  "./assets/CommandPalette-DrHxUgHM.js",
-  "./assets/DocsView-ADPVNEU1.js",
+  "./assets/CommandPalette--DBvnXNB.js",
+  "./assets/DocsView-QghaPUEp.js",
   "./assets/heic2any-BMNmXXec.js",
-  "./assets/index-AKx7W6dd.css",
-  "./assets/index-C8hOt0Gu.js",
+  "./assets/index-C84OZskp.css",
+  "./assets/index-CWfepsMj.js",
   "./assets/jszip.min-9qcmlRwH.js",
-  "./assets/MobileViewHeader-CBL8_t5t.js",
-  "./assets/PhotoAnnotatorModal-D9LerKMn.js",
-  "./assets/RevisionsModal-BPuIH9do.js",
-  "./assets/SyncCenterModal-D2gE_lQh.js",
-  "./assets/TableView-B83suOp6.js",
-  "./assets/TasksView-Bwu0-Z-c.js",
-  "./assets/UncategorizedView-DCCsEYpc.js",
+  "./assets/MobileViewHeader-BNtsOndD.js",
+  "./assets/PhotoAnnotatorModal-6nBUaVQ3.js",
+  "./assets/RevisionsModal-DXL1gwsU.js",
+  "./assets/SyncCenterModal-ClfVcLQT.js",
+  "./assets/TableView-CZUw_5zE.js",
+  "./assets/TasksView-DgTKkGvw.js",
+  "./assets/UncategorizedView-DDMRtl0S.js",
   "./assets/vendor-k-GsddSE.js"
 ];
 
@@ -53,6 +52,7 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
+  if (url.pathname.endsWith('/oauth_bridge.html')) return;
 
   if (req.mode === 'navigate') {
     event.respondWith(
