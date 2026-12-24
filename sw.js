@@ -1,31 +1,31 @@
-// VIN NOTE Service Worker (v6.3.0)
-const CACHE_NAME = 'lvi-note-cache-v6.3.0';
+// VIN NOTE Service Worker (v6.4.0)
+const CACHE_NAME = 'lvi-note-cache-v6.4.0';
 const STATIC_ASSETS = [
   "./",
   "./index.html",
-  "./native_bridge.js?v=v6.3.0",
-  "./manifest.json?v=v6.3.0",
-  "./logo.png?v=6.3.0",
-  "./icon-192.png?v=6.3.0",
-  "./icon-512.png?v=6.3.0",
-  "./apple-touch-icon.png?v=6.3.0",
-  "./favicon.ico?v=6.3.0",
-  "./assets/CasesView-DzbRWTAD.js",
-  "./assets/codec-B72KUWwv.js",
-  "./assets/CommandPalette-DKwqqaWk.js",
-  "./assets/DocsView-Ca3zNPp-.js",
-  "./assets/heic2any-C3LwgjfU.js",
-  "./assets/index-CvExN17e.css",
-  "./assets/index-D2e3Tgvh.js",
-  "./assets/jszip.min-DI_MzjWx.js",
-  "./assets/MobileViewHeader-DwzMGLa0.js",
-  "./assets/PhotoAnnotatorModal-KFDbO483.js",
-  "./assets/RevisionsModal-DsT89ZcA.js",
-  "./assets/SyncCenterModal-XkS8cLoq.js",
-  "./assets/TableView-CPhY353Y.js",
-  "./assets/TasksView-3HA8yCkk.js",
-  "./assets/UncategorizedView-Bb2qGDLX.js",
-  "./assets/vendor-qsszFXiA.js"
+  "./native_bridge.js?v=v6.4.0",
+  "./manifest.json?v=v6.4.0",
+  "./logo.png?v=6.4.0",
+  "./icon-192.png?v=6.4.0",
+  "./icon-512.png?v=6.4.0",
+  "./apple-touch-icon.png?v=6.4.0",
+  "./favicon.ico?v=6.4.0",
+  "./assets/CasesView-AWV5OE0l.js",
+  "./assets/codec-D4lcZ-NR.js",
+  "./assets/CommandPalette-B66Mwo6i.js",
+  "./assets/DocsView-CA7r-DBt.js",
+  "./assets/heic2any-D8Vs0VTL.js",
+  "./assets/index-BDBndrBV.css",
+  "./assets/index-hZ-l-elx.js",
+  "./assets/jszip.min-lIPBouzV.js",
+  "./assets/MobileViewHeader-BXhbFgnB.js",
+  "./assets/PhotoAnnotatorModal-DO-feTfz.js",
+  "./assets/RevisionsModal-C1dv3k_T.js",
+  "./assets/SyncCenterModal-ChfguKvW.js",
+  "./assets/TableView-A39qWkIp.js",
+  "./assets/TasksView-B2h-G4H3.js",
+  "./assets/UncategorizedView-D-SnN0e3.js",
+  "./assets/vendor-BiR7ZzPn.js"
 ];
 
 self.addEventListener('install', (event) => {
