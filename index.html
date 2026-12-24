@@ -12,32 +12,36 @@
         } else {
           document.documentElement.classList.add('dark');
         }
+        var validStyles = ['classic', 'lively', 'sport', 'terminal', 'paper', 'cyber', 'glass'];
         var uiStyle = localStorage.getItem('cloudnotes_ui_style') || 'classic';
-        document.documentElement.dataset.uiStyle = (uiStyle === 'lively' || uiStyle === 'sport') ? uiStyle : 'classic';
+        document.documentElement.dataset.uiStyle = validStyles.indexOf(uiStyle) !== -1 ? uiStyle : 'classic';
+        var uiFx = localStorage.getItem('cloudnotes_ui_fx') || 'full';
+        document.documentElement.dataset.uiFx = uiFx === 'subtle' ? 'subtle' : 'full';
       } catch (e) {
         document.documentElement.classList.add('dark');
         document.documentElement.dataset.uiStyle = 'classic';
+        document.documentElement.dataset.uiFx = 'full';
       }
     })();
   </script>
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <title>VIN NOTE v6.5.0 - 雲端工作筆記</title>
-  <link rel="icon" type="image/x-icon" href="favicon.ico?v=6.5.0" />
-  <link rel="icon" type="image/png" sizes="32x32" href="favicon-32x32.png?v=6.5.0" />
-  <link rel="icon" type="image/png" sizes="16x16" href="favicon-16x16.png?v=6.5.0" />
-  <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png?v=6.5.0" />
-  <link rel="manifest" href="manifest.json?v=v6.5.0" />
+  <title>VIN NOTE v7.0.0 - 雲端工作筆記</title>
+  <link rel="icon" type="image/x-icon" href="favicon.ico?v=7.0.0" />
+  <link rel="icon" type="image/png" sizes="32x32" href="favicon-32x32.png?v=7.0.0" />
+  <link rel="icon" type="image/png" sizes="16x16" href="favicon-16x16.png?v=7.0.0" />
+  <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png?v=7.0.0" />
+  <link rel="manifest" href="manifest.json?v=v7.0.0" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="VIN NOTE" />
   <meta name="application-name" content="VIN NOTE" />
-  <meta name="version" content="v6.5.0" />
+  <meta name="version" content="v7.0.0" />
   <meta name="theme-color" content="#0b0d11" />
   <script>
     (function() {
       try {
-        var CURRENT_VER = 'v6.5.0';
+        var CURRENT_VER = 'v7.0.0';
         var savedVer = localStorage.getItem('lvi_installed_version');
         if (savedVer !== CURRENT_VER) {
           localStorage.setItem('lvi_installed_version', CURRENT_VER);
@@ -59,13 +63,13 @@
     })();
   </script>
   <script src="https://accounts.google.com/gsi/client" async defer></script>
-  <script type="module" crossorigin src="./assets/index-DLU9SU3L.js"></script>
-  <link rel="modulepreload" crossorigin href="./assets/vendor-BiR7ZzPn.js">
-  <link rel="modulepreload" crossorigin href="./assets/codec-D4lcZ-NR.js">
-  <link rel="stylesheet" crossorigin href="./assets/index-tJiW0sa7.css">
+  <script type="module" crossorigin src="./assets/index-Bl6UnMXp.js"></script>
+  <link rel="modulepreload" crossorigin href="./assets/vendor-vA7O8Za2.js">
+  <link rel="modulepreload" crossorigin href="./assets/codec-9dDodotU.js">
+  <link rel="stylesheet" crossorigin href="./assets/index-RQOpNh2g.css">
 </head>
 <body class="bg-white text-neutral-900 dark:bg-[#0b0d11] dark:text-neutral-100 antialiased selection:bg-emerald-500/20">
   <div id="root"></div>
-  <script src="./native_bridge.js?v=v6.5.0"></script>
+  <script src="./native_bridge.js?v=v7.0.0"></script>
 </body>
 </html>
