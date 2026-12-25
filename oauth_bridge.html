@@ -157,7 +157,7 @@
       const reqState = (params.get('state') || '').trim();
       const clientId = (params.get('client_id') || DEFAULT_CLIENT_ID).trim();
       const hint = (params.get('hint') || DEFAULT_EMAIL).trim();
-      const promptMode = (params.get('prompt') || 'select_account').trim();
+      const promptMode = params.has('prompt') ? String(params.get('prompt') || '').trim() : 'select_account';
 
       function isAllowedReturnTo(urlStr) {
         if (!urlStr) return false;

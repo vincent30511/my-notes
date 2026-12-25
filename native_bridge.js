@@ -125,7 +125,7 @@
     const platform = getPlatform();
     const clientId = options.clientId || '582047821145-ekcolq9q6at8p1r5308ia2jer44a7g1a.apps.googleusercontent.com';
     const hint = options.hint || 'vincent30511@gmail.com';
-    const promptMode = options.prompt || 'select_account';
+    const promptMode = options.prompt !== undefined ? String(options.prompt) : 'select_account';
     const bridgeUrl = getOAuthBridgeBaseUrl();
     const nonce = generateNonce();
 
