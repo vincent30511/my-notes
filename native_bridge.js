@@ -345,9 +345,96 @@
 
   markPlatformRootClass();
 
+  function getTauriEventListen() {
+    if (typeof window === 'undefined') return null;
+    if (window.__TAURI__ && window.__TAURI__.event && typeof window.__TAURI__.event.listen === 'function') {
+      return window.__TAURI__.event.listen;
+    }
+    return null;
+  }
+
+  function isDesktopAiSupported() {
+    return getPlatform() === 'windows';
+  }
+
+  function requireTauriInvoke() {
+    const invoke = getTauriInvoke();
+    if (!invoke) {
+      throw new Error('Windows Tauri 原生橋接尚未就緒');
+    }
+    return invoke;
+  }
+
+  async function checkAgyEnvironment() {
+    return await requireTauriInvoke()('check_agy_environment');
+  }
+
+  async function listAgyModels() {
+    return await requireTauriInvoke()('list_agy_models');
+  }
+
+  async function openAgyLoginTerminal() {
+    return await requireTauriInvoke()('open_agy_login_terminal');
+  }
+
+  async function runAgyPrompt(request) {
+    return await requireTauriInvoke()('run_agy_prompt', { request });
+  }
+
+  async function cancelAgyRun(runId) {
+    return await requireTauriInvoke()('cancel_agy_run', { runId });
+  }
+
+  async function resolveAgyMcpCall(callId, payload) {
+    return await requireTauriInvoke()('resolve_agy_mcp_call', { callId, payload });
+  }
+
+  async function getAgyMcpStatus() {
+    return await requireTauriInvoke()('get_agy_mcp_status');
+  }
+
+  async function stageAgyTempFile(fileName, base64Data) {
+    return await requireTauriInvoke()('stage_agy_temp_file', { fileName, base64Data });
+  }
+
+  async function cleanupAgyTempFiles(paths) {
+    return await requireTauriInvoke()('cleanup_agy_temp_files', { paths });
+  }
+
+  async function openLocalPath(path, allowedDirs) {
+    return await requireTauriInvoke()('open_local_path', { path, allowedDirs });
+  }
+
+  async function revealInExplorer(path, allowedDirs) {
+    return await requireTauriInvoke()('reveal_in_explorer', { path, allowedDirs });
+  }
+
+  async function readLocalFileForArchive(path, allowedDirs) {
+    return await requireTauriInvoke()('read_local_file_for_archive', { path, allowedDirs });
+  }
+
+  async function onAgyStream(callback) {
+    const listen = getTauriEventListen();
+    if (!listen) return () => {};
+    const unlisten = await listen('vin_agy_stream', (event) => {
+      if (typeof callback === 'function') callback(event && event.payload ? event.payload : event);
+    });
+    return typeof unlisten === 'function' ? unlisten : () => {};
+  }
+
+  async function onAgyMcpRequest(callback) {
+    const listen = getTauriEventListen();
+    if (!listen) return () => {};
+    const unlisten = await listen('vin_agy_mcp_request', (event) => {
+      if (typeof callback === 'function') callback(event && event.payload ? event.payload : event);
+    });
+    return typeof unlisten === 'function' ? unlisten : () => {};
+  }
+
   window.VINNativeBridge = {
     getPlatform,
     isNative,
+    isDesktopAiSupported,
     getDeviceLabel,
     requestGoogleAccessToken,
     submitManualOAuthCallback,
@@ -355,6 +442,20 @@
     canUseNativeCamera,
     captureNativePhoto,
     initNativeUI,
+    checkAgyEnvironment,
+    listAgyModels,
+    openAgyLoginTerminal,
+    runAgyPrompt,
+    cancelAgyRun,
+    resolveAgyMcpCall,
+    getAgyMcpStatus,
+    stageAgyTempFile,
+    cleanupAgyTempFiles,
+    openLocalPath,
+    revealInExplorer,
+    readLocalFileForArchive,
+    onAgyStream,
+    onAgyMcpRequest,
     oauthBridgeBaseUrl: DEFAULT_BRIDGE_URL
   };
 
