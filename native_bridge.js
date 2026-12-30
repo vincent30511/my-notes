@@ -121,6 +121,258 @@
     return false;
   }
 
+  function getVinSyncPlugin() {
+    const cap = getCapacitorObj();
+    return (cap && cap.Plugins && cap.Plugins.VinSync) ? cap.Plugins.VinSync : null;
+  }
+
+  async function getNativeOAuthStatus() {
+    const platform = getPlatform();
+    if (platform === 'windows') {
+      const invoke = getTauriInvoke();
+      if (!invoke) return { configured: false, has_refresh_token: false, expires_at_ms: 0 };
+      try {
+        return await invoke('get_native_oauth_status');
+      } catch (e) {
+        return { configured: false, has_refresh_token: false, expires_at_ms: 0 };
+      }
+    }
+    if (platform === 'android' || platform === 'ios') {
+      const plugin = getVinSyncPlugin();
+      if (!plugin || typeof plugin.getNativeOAuthStatus !== 'function') {
+        return { configured: false, has_refresh_token: false, expires_at_ms: 0 };
+      }
+      try {
+        return await plugin.getNativeOAuthStatus();
+      } catch (e) {
+        return { configured: false, has_refresh_token: false, expires_at_ms: 0 };
+      }
+    }
+    return { configured: false, has_refresh_token: false, expires_at_ms: 0 };
+  }
+
+  async function startNativeGoogleOAuth(options = {}) {
+    const platform = getPlatform();
+    const hint = options.hint || '';
+    const prompt = options.prompt || 'select_account consent';
+    if (platform === 'windows') {
+      return await requireTauriInvoke()('start_native_google_oauth', { hint, prompt });
+    }
+    if (platform === 'android' || platform === 'ios') {
+      const plugin = getVinSyncPlugin();
+      if (!plugin || typeof plugin.startNativeOAuth !== 'function') {
+        throw new Error('Android 原生 OAuth 外掛尚未就緒');
+      }
+      return await plugin.startNativeOAuth({ hint, prompt });
+    }
+    throw new Error('非原生環境不支援原生 PKCE OAuth');
+  }
+
+  async function refreshNativeGoogleOAuth() {
+    const platform = getPlatform();
+    if (platform === 'windows') {
+      const invoke = getTauriInvoke();
+      if (!invoke) return { ok: false, expires_in: 0, expires_at_ms: 0, invalid_grant: false, error: 'bridge_unavailable' };
+      try {
+        return await invoke('refresh_native_google_oauth');
+      } catch (e) {
+        return { ok: false, expires_in: 0, expires_at_ms: 0, invalid_grant: false, error: String(e) };
+      }
+    }
+    if (platform === 'android' || platform === 'ios') {
+      const plugin = getVinSyncPlugin();
+      if (!plugin || typeof plugin.refreshNativeOAuthToken !== 'function') {
+        return { ok: false, expires_in: 0, expires_at_ms: 0, invalid_grant: false, error: 'plugin_unavailable' };
+      }
+      try {
+        return await plugin.refreshNativeOAuthToken();
+      } catch (e) {
+        return { ok: false, expires_in: 0, expires_at_ms: 0, invalid_grant: false, error: String(e) };
+      }
+    }
+    return { ok: false, expires_in: 0, expires_at_ms: 0, invalid_grant: false, error: 'web_platform' };
+  }
+
+  async function clearNativeGoogleOAuth() {
+    const platform = getPlatform();
+    try {
+      if (platform === 'windows') {
+        const invoke = getTauriInvoke();
+        if (invoke) await invoke('clear_native_oauth_tokens');
+        return true;
+      }
+      if (platform === 'android' || platform === 'ios') {
+        const plugin = getVinSyncPlugin();
+        if (plugin && typeof plugin.clearNativeOAuthTokens === 'function') {
+          await plugin.clearNativeOAuthTokens();
+        }
+        return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  async function syncNativeAccessToken(opts = {}) {
+    const platform = getPlatform();
+    try {
+      if (platform === 'windows') {
+        const invoke = getTauriInvoke();
+        if (invoke) {
+          await invoke('sync_native_access_token', {
+            accessToken: String(opts.access_token || ''),
+            expiresAtMs: Number(opts.expires_at_ms || 0),
+            email: opts.email || null
+          });
+          return true;
+        }
+      }
+      if (platform === 'android' || platform === 'ios') {
+        const plugin = getVinSyncPlugin();
+        if (plugin && typeof plugin.syncNativeAccessToken === 'function') {
+          await plugin.syncNativeAccessToken({
+            access_token: String(opts.access_token || ''),
+            expires_at_ms: Number(opts.expires_at_ms || 0),
+            email: opts.email || ''
+          });
+          return true;
+        }
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  async function enqueueNativeBackgroundSync(jobs) {
+    const list = Array.isArray(jobs) ? jobs : [];
+    const platform = getPlatform();
+    if (platform === 'windows') {
+      const invoke = getTauriInvoke();
+      if (!invoke) return { pending_count: 0, is_flushing: false };
+      return await invoke('enqueue_native_background_sync', { jobs: list });
+    }
+    if (platform === 'android' || platform === 'ios') {
+      const plugin = getVinSyncPlugin();
+      if (!plugin || typeof plugin.enqueueNativeBackgroundSync !== 'function') {
+        return { pending_count: 0, is_flushing: false };
+      }
+      return await plugin.enqueueNativeBackgroundSync({ jobs: list });
+    }
+    return { pending_count: 0, is_flushing: false };
+  }
+
+  async function flushNativeBackgroundSync(maxWaitMs = 10000) {
+    const platform = getPlatform();
+    if (platform === 'windows') {
+      const invoke = getTauriInvoke();
+      if (!invoke) return { pending_count: 0, is_flushing: false };
+      return await invoke('flush_native_background_sync', { maxWaitMs });
+    }
+    return await getNativeBackgroundSyncStatus();
+  }
+
+  async function consumeNativeBackgroundSyncResults() {
+    const platform = getPlatform();
+    try {
+      if (platform === 'windows') {
+        const invoke = getTauriInvoke();
+        if (!invoke) return [];
+        const res = await invoke('consume_native_background_sync_results');
+        return Array.isArray(res) ? res : [];
+      }
+      if (platform === 'android' || platform === 'ios') {
+        const plugin = getVinSyncPlugin();
+        if (!plugin || typeof plugin.consumeNativeBackgroundSyncResults !== 'function') return [];
+        const res = await plugin.consumeNativeBackgroundSyncResults();
+        return (res && Array.isArray(res.results)) ? res.results : [];
+      }
+    } catch (e) {}
+    return [];
+  }
+
+  async function getNativeBackgroundSyncStatus() {
+    const platform = getPlatform();
+    try {
+      if (platform === 'windows') {
+        const invoke = getTauriInvoke();
+        if (!invoke) return { pending_count: 0, is_flushing: false };
+        return await invoke('get_native_background_sync_status');
+      }
+      if (platform === 'android' || platform === 'ios') {
+        const plugin = getVinSyncPlugin();
+        if (!plugin || typeof plugin.getNativeBackgroundSyncStatus !== 'function') {
+          return { pending_count: 0, is_flushing: false };
+        }
+        return await plugin.getNativeBackgroundSyncStatus();
+      }
+    } catch (e) {}
+    return { pending_count: 0, is_flushing: false };
+  }
+
+  async function notifyWindowCloseFlushReady() {
+    if (getPlatform() !== 'windows') return;
+    const invoke = getTauriInvoke();
+    if (invoke) {
+      try { await invoke('notify_window_close_flush_ready'); } catch (e) {}
+    }
+  }
+
+  async function onNativeWindowBlur(callback) {
+    if (getPlatform() !== 'windows') return () => {};
+    const listen = getTauriEventListen();
+    if (!listen) return () => {};
+    const unlisten = await listen('vin_native_window_blur', () => {
+      if (typeof callback === 'function') callback();
+    });
+    return typeof unlisten === 'function' ? unlisten : () => {};
+  }
+
+  async function onNativeWindowClosing(callback) {
+    if (getPlatform() !== 'windows') return () => {};
+    const listen = getTauriEventListen();
+    if (!listen) return () => {};
+    const unlisten = await listen('vin_native_window_closing', () => {
+      if (typeof callback === 'function') callback();
+    });
+    return typeof unlisten === 'function' ? unlisten : () => {};
+  }
+
+  async function onNativeAppBackground(callback) {
+    const p = getPlatform();
+    if (p !== 'android' && p !== 'ios') return () => {};
+    const AppPlugin = getCapacitorObj() && getCapacitorObj().Plugins && getCapacitorObj().Plugins.App;
+    if (!AppPlugin || typeof AppPlugin.addListener !== 'function') return () => {};
+    const handles = [];
+    try {
+      const h1 = await AppPlugin.addListener('appStateChange', (st) => {
+        if (st && st.isActive === false && typeof callback === 'function') callback();
+      });
+      handles.push(h1);
+    } catch (e) {}
+    try {
+      const h2 = await AppPlugin.addListener('pause', () => {
+        if (typeof callback === 'function') callback();
+      });
+      handles.push(h2);
+    } catch (e) {}
+    return () => {
+      handles.forEach((h) => { try { h && h.remove && h.remove(); } catch (e) {} });
+    };
+  }
+
+  async function onNativeAppResume(callback) {
+    const p = getPlatform();
+    if (p !== 'android' && p !== 'ios') return () => {};
+    const AppPlugin = getCapacitorObj() && getCapacitorObj().Plugins && getCapacitorObj().Plugins.App;
+    if (!AppPlugin || typeof AppPlugin.addListener !== 'function') return () => {};
+    try {
+      const h = await AppPlugin.addListener('appStateChange', (st) => {
+        if (st && st.isActive === true && typeof callback === 'function') callback();
+      });
+      return () => { try { h && h.remove && h.remove(); } catch (e) {} };
+    } catch (e) {
+      return () => {};
+    }
+  }
+
   async function requestGoogleAccessToken(options = {}) {
     const platform = getPlatform();
     const clientId = options.clientId || '582047821145-ekcolq9q6at8p1r5308ia2jer44a7g1a.apps.googleusercontent.com';
@@ -128,6 +380,24 @@
     const promptMode = options.prompt !== undefined ? String(options.prompt) : 'select_account';
     const bridgeUrl = getOAuthBridgeBaseUrl();
     const nonce = generateNonce();
+
+    // 若已配置原生 OAuth Client ID（.env.oauth.local），優先走 PKCE + Refresh Token 永久靜默續權
+    if (platform === 'windows' || platform === 'android' || platform === 'ios') {
+      const nativeStatus = await getNativeOAuthStatus();
+      if (nativeStatus && nativeStatus.configured) {
+        const nativeRes = await startNativeGoogleOAuth({
+          hint,
+          prompt: promptMode === '' ? 'consent' : `${promptMode} consent`
+        });
+        if (!nativeRes || !nativeRes.access_token) {
+          throw new Error('未取得原生 Google Access Token');
+        }
+        return {
+          access_token: String(nativeRes.access_token),
+          expires_in: parseInt(nativeRes.expires_in || '3600', 10) || 3600
+        };
+      }
+    }
 
     if (platform === 'windows') {
       const invoke = getTauriInvoke();
@@ -437,6 +707,20 @@
     isDesktopAiSupported,
     getDeviceLabel,
     requestGoogleAccessToken,
+    getNativeOAuthStatus,
+    startNativeGoogleOAuth,
+    refreshNativeGoogleOAuth,
+    clearNativeGoogleOAuth,
+    syncNativeAccessToken,
+    enqueueNativeBackgroundSync,
+    flushNativeBackgroundSync,
+    consumeNativeBackgroundSyncResults,
+    getNativeBackgroundSyncStatus,
+    notifyWindowCloseFlushReady,
+    onNativeWindowBlur,
+    onNativeWindowClosing,
+    onNativeAppBackground,
+    onNativeAppResume,
     submitManualOAuthCallback,
     parseOAuthCallbackUrl,
     canUseNativeCamera,
