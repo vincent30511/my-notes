@@ -643,6 +643,10 @@
     return await requireTauriInvoke()('list_agy_models');
   }
 
+  async function getAgyUsage() {
+    return await requireTauriInvoke()('get_agy_usage');
+  }
+
   async function openAgyLoginTerminal() {
     return await requireTauriInvoke()('open_agy_login_terminal');
   }
@@ -728,6 +732,7 @@
     initNativeUI,
     checkAgyEnvironment,
     listAgyModels,
+    getAgyUsage,
     openAgyLoginTerminal,
     runAgyPrompt,
     cancelAgyRun,
