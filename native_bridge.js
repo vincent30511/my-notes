@@ -385,9 +385,17 @@
     if (platform === 'windows' || platform === 'android' || platform === 'ios') {
       const nativeStatus = await getNativeOAuthStatus();
       if (nativeStatus && nativeStatus.configured) {
+        const promptParts = promptMode
+          .trim()
+          .split(/\s+/)
+          .filter((p) => p === 'select_account' || p === 'consent');
+        if (!promptParts.includes('consent')) {
+          promptParts.push('consent');
+        }
+        const safePrompt = Array.from(new Set(promptParts)).join(' ');
         const nativeRes = await startNativeGoogleOAuth({
           hint,
-          prompt: promptMode === '' ? 'consent' : `${promptMode} consent`
+          prompt: safePrompt
         });
         if (!nativeRes || !nativeRes.access_token) {
           throw new Error('未取得原生 Google Access Token');
